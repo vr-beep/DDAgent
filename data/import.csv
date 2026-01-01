@@ -1,0 +1,5 @@
+room_name,rent_amount,tenant_telegram_id,tenant_name,gender
+Room A,2200,123456789,Ivan,male
+Room A,2200,123456790,Maria,female
+Room B,1800,123456791,Petro,male
+Room C,2000,123456792,Oksana,female
