@@ -85,6 +85,26 @@ class ResidentRepository(BaseRepository):
         )
         return [dict(row) for row in rows]
 
+    async def get_tenants_by_room(self, room_id: int) -> list[dict[str, Any]]:
+        """Get active tenants for a specific room.
+
+        Args:
+            room_id: Room ID
+
+        Returns:
+            List of tenants in the room
+        """
+        rows = await self.db.fetchall(
+            """
+            SELECT * FROM residents
+            WHERE is_active = 1
+                AND member_type = 'tenant'
+                AND room_id = ?
+            """,
+            (room_id,),
+        )
+        return [dict(row) for row in rows]
+
     async def get_unclassified(self) -> list[dict[str, Any]]:
         """Get residents with unknown member type."""
         rows = await self.db.fetchall(

@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 import re
 from typing import Optional
 
@@ -249,3 +250,225 @@ class OpenAIService:
                 12: "Всем привет и с наступающим! 🎄",
             }
             return fallbacks.get(month, "Всем привет! 👋")
+
+    async def extract_rooms_from_text(
+        self, spreadsheet_text: str
+    ) -> list[dict]:
+        """Extract room names and rent amounts from spreadsheet text.
+
+        Uses LLM to understand any format - Russian/English headers,
+        mixed layouts, different rent formats ($2,200 or 2200 etc).
+
+        Args:
+            spreadsheet_text: Raw text from spreadsheet (CSV or similar)
+
+        Returns:
+            List of dicts with room_name and rent_amount (in cents)
+        """
+        try:
+            response = await asyncio.wait_for(
+                self.client.chat.completions.create(
+                    model=self.model,
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are a data extraction assistant. "
+                                "Extract room names and monthly rent amounts from spreadsheet data. "
+                                "The data may be in Russian or English, with various formats.\n\n"
+                                "Look for:\n"
+                                "- Room names/identifiers (комната, room, название, etc.)\n"
+                                "- Rent amounts (аренда, rent, стоимость, price, etc.)\n\n"
+                                "Return ONLY valid JSON array, no explanation:\n"
+                                '[{"room_name": "Room A", "rent_amount": 2200}, ...]\n\n'
+                                "rent_amount should be a number in dollars (not cents).\n"
+                                "If no rooms found, return: []"
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": f"Extract rooms and rent from this data:\n\n{spreadsheet_text[:4000]}",
+                        },
+                    ],
+                    max_tokens=1000,
+                ),
+                timeout=self.timeout,
+            )
+
+            result = response.choices[0].message.content.strip()
+            logger.debug("rooms_extraction_response", result=result)
+
+            # Parse JSON response
+            # Handle markdown code blocks if present
+            if result.startswith("```"):
+                result = re.sub(r"```(?:json)?\n?", "", result)
+                result = result.strip()
+
+            rooms = json.loads(result)
+
+            # Convert rent to cents and validate
+            validated_rooms = []
+            for room in rooms:
+                if not room.get("room_name"):
+                    continue
+
+                rent = room.get("rent_amount", 0)
+                if isinstance(rent, str):
+                    rent = self._parse_amount(rent)
+                    if rent:
+                        rent = rent  # Already in cents from _parse_amount
+                    else:
+                        continue
+                else:
+                    rent = int(rent * 100)  # Convert dollars to cents
+
+                if rent > 0:
+                    validated_rooms.append({
+                        "room_name": str(room["room_name"]).strip(),
+                        "rent_amount": rent,
+                    })
+
+            logger.info(
+                "rooms_extracted",
+                count=len(validated_rooms),
+                rooms=[r["room_name"] for r in validated_rooms],
+            )
+
+            return validated_rooms
+
+        except asyncio.TimeoutError:
+            logger.warning("openai_rooms_extraction_timeout")
+            return []
+        except json.JSONDecodeError as e:
+            logger.error("openai_rooms_json_error", error=str(e))
+            return []
+        except Exception as e:
+            logger.error("openai_rooms_extraction_error", error=str(e))
+            return []
+
+    async def parse_member_assignments(
+        self,
+        input_text: str,
+        members: list[dict],
+        rooms: list[dict],
+    ) -> list[dict]:
+        """Parse natural language member assignments.
+
+        Takes input like:
+            Slava - Believe
+            Andrew - Landlord
+            Anton - Friend
+
+        And matches to actual members and rooms.
+
+        Args:
+            input_text: User's assignment text
+            members: List of unclassified members [{telegram_id, first_name, telegram_username}, ...]
+            rooms: List of available rooms [{name, rent_amount}, ...]
+
+        Returns:
+            List of assignments [{telegram_id, member_type, room_name}, ...]
+        """
+        # Build context for LLM
+        members_str = "\n".join([
+            f"- {m.get('first_name', '')} (@{m.get('telegram_username', '')}) [ID: {m['telegram_id']}]"
+            for m in members
+        ])
+
+        rooms_str = "\n".join([
+            f"- {r['name']}"
+            for r in rooms
+        ])
+
+        try:
+            response = await asyncio.wait_for(
+                self.client.chat.completions.create(
+                    model=self.model,
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are parsing member room assignments. "
+                                "Match each line to a member and determine their assignment.\n\n"
+                                "Assignment types:\n"
+                                "- If assigned to a room name → type='tenant', include room_name\n"
+                                "- If 'landlord' or 'owner' → type='landlord', no room\n"
+                                "- If 'friend' or 'guest' → type='friend', no room\n\n"
+                                "Return ONLY valid JSON array:\n"
+                                '[{"telegram_id": 123, "member_type": "tenant", "room_name": "Room A"}, ...]\n\n'
+                                "For landlord/friend, omit room_name field.\n"
+                                "If you can't match a member or room, skip that line."
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": (
+                                f"Members:\n{members_str}\n\n"
+                                f"Available rooms:\n{rooms_str}\n\n"
+                                f"Assignments to parse:\n{input_text}"
+                            ),
+                        },
+                    ],
+                    max_tokens=1000,
+                ),
+                timeout=self.timeout,
+            )
+
+            result = response.choices[0].message.content.strip()
+            logger.debug("assignment_parse_response", result=result)
+
+            # Handle markdown code blocks
+            if result.startswith("```"):
+                result = re.sub(r"```(?:json)?\n?", "", result)
+                result = result.strip()
+
+            assignments = json.loads(result)
+
+            # Validate assignments
+            valid_member_ids = {m["telegram_id"] for m in members}
+            valid_room_names = {r["name"].lower() for r in rooms}
+
+            validated = []
+            for a in assignments:
+                if a.get("telegram_id") not in valid_member_ids:
+                    continue
+
+                member_type = a.get("member_type", "").lower()
+                if member_type not in ("tenant", "friend", "landlord"):
+                    continue
+
+                # Validate room for tenants
+                if member_type == "tenant":
+                    room_name = a.get("room_name", "")
+                    # Find matching room (case-insensitive)
+                    matched_room = None
+                    for r in rooms:
+                        if r["name"].lower() == room_name.lower() or room_name.lower() in r["name"].lower():
+                            matched_room = r["name"]
+                            break
+                    if not matched_room:
+                        continue
+                    a["room_name"] = matched_room
+
+                validated.append({
+                    "telegram_id": a["telegram_id"],
+                    "member_type": member_type,
+                    "room_name": a.get("room_name"),
+                })
+
+            logger.info(
+                "assignments_parsed",
+                count=len(validated),
+            )
+
+            return validated
+
+        except asyncio.TimeoutError:
+            logger.warning("openai_assignment_parse_timeout")
+            return []
+        except json.JSONDecodeError as e:
+            logger.error("openai_assignment_json_error", error=str(e))
+            return []
+        except Exception as e:
+            logger.error("openai_assignment_parse_error", error=str(e))
+            return []

@@ -1,5 +1,7 @@
 """Russian message templates for the bot."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import date
 

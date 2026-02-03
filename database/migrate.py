@@ -43,15 +43,14 @@ async def apply_migration(db: Database, version: int, name: str, sql: str) -> No
     """
     logger.info("applying_migration", version=version, name=name)
 
-    async with db.transaction() as conn:
-        # Execute migration SQL
-        await conn.executescript(sql)
+    # executescript handles its own transactions
+    await db.executescript(sql)
 
-        # Record migration
-        await conn.execute(
-            "INSERT INTO schema_migrations (version, name) VALUES (?, ?)",
-            (version, name),
-        )
+    # Record migration
+    await db.execute(
+        "INSERT INTO schema_migrations (version, name) VALUES (?, ?)",
+        (version, name),
+    )
 
     logger.info("migration_applied", version=version, name=name)
 

@@ -170,3 +170,18 @@ class CalendarService:
         if month == 12:
             return year + 1, 1
         return year, month + 1
+
+    def get_next_wednesday(self, from_date: date) -> date:
+        """Get the next Wednesday on or after given date.
+
+        Args:
+            from_date: Starting date
+
+        Returns:
+            Next Wednesday date
+        """
+        days_until_wednesday = (2 - from_date.weekday()) % 7
+        if days_until_wednesday == 0:
+            # If today is Wednesday, return today
+            return from_date
+        return from_date + timedelta(days=days_until_wednesday)

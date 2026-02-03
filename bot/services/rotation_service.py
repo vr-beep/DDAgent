@@ -1,5 +1,7 @@
 """Rotation service for garbage duty assignments."""
 
+from __future__ import annotations
+
 from datetime import date
 from typing import Any
 
@@ -188,6 +190,99 @@ class RotationService:
             Assignment with resident info or None
         """
         return await self.garbage_repo.get_assignment_by_date(date.today())
+
+    async def get_current_week_duty(self) -> dict[str, Any] | None:
+        """Get current week's garbage duty assignment.
+
+        Returns:
+            Assignment info with resident, or None
+        """
+        today = date.today()
+        # Get assignment for this week's Wednesday
+        wednesday = self.calendar_service.get_next_wednesday(today)
+
+        assignment = await self.garbage_repo.get_assignment_by_date(wednesday)
+        if not assignment:
+            return None
+
+        # Get resident details
+        resident = await self.resident_repo.get_by_id(assignment["resident_id"])
+        return {
+            "assignment": assignment,
+            "resident": resident,
+            "week_date": wednesday,
+        }
+
+    async def assign_weekly_duty(self) -> dict[str, Any] | None:
+        """Assign garbage duty for the current week.
+
+        Returns:
+            Assigned resident, or None if no males available
+        """
+        today = date.today()
+        wednesday = self.calendar_service.get_next_wednesday(today)
+
+        # Check if already assigned
+        existing = await self.garbage_repo.get_assignment_by_date(wednesday)
+        if existing:
+            resident = await self.resident_repo.get_by_id(existing["resident_id"])
+            logger.info("garbage_duty_already_assigned", date=wednesday, resident_id=existing["resident_id"])
+            return resident
+
+        # Get male tenants
+        male_tenants = await self.get_rotation_queue()
+        if not male_tenants:
+            logger.warning("no_male_tenants_for_garbage_duty")
+            return None
+
+        # Get next in rotation
+        next_resident = await self.get_next_in_rotation(male_tenants)
+
+        # Create assignment
+        await self.garbage_repo.create_assignment(next_resident["id"], wednesday)
+        await self.settings_repo.set_last_garbage_resident_id(next_resident["id"])
+
+        logger.info(
+            "garbage_duty_assigned",
+            date=wednesday,
+            resident_id=next_resident["id"],
+            resident_name=next_resident.get("first_name"),
+        )
+
+        return next_resident
+
+    async def generate_monthly_schedule(self) -> list[dict[str, Any]]:
+        """Generate garbage schedule for next month.
+
+        Returns:
+            List of weekly assignments with resident info
+        """
+        from datetime import timedelta
+        import calendar
+
+        today = date.today()
+        # Get next month
+        if today.month == 12:
+            next_year = today.year + 1
+            next_month = 1
+        else:
+            next_year = today.year
+            next_month = today.month + 1
+
+        # Generate schedule
+        schedule = await self.generate_month_schedule(next_year, next_month)
+
+        # Format for display
+        result = []
+        for week_date, resident in schedule:
+            result.append({
+                "week_start": week_date.strftime("%d.%m"),
+                "first_name": resident.get("first_name"),
+                "telegram_username": resident.get("telegram_username"),
+                "resident_id": resident["id"],
+            })
+
+        return result
 
     async def reassign_remaining(self, removed_resident_id: int) -> int:
         """Reassign remaining duties when a resident is removed.

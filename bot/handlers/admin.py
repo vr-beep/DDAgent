@@ -17,7 +17,13 @@ from bot.repositories import (
     GarbageRepository,
     SettingsRepository,
 )
-from bot.services import ResidentService, PaymentService, RotationService
+from bot.services import (
+    ResidentService,
+    PaymentService,
+    RotationService,
+    OpenAIService,
+    GoogleSheetsService,
+)
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -37,6 +43,8 @@ class AdminHandler:
         resident_service: ResidentService,
         payment_service: PaymentService,
         rotation_service: RotationService,
+        openai_service: OpenAIService,
+        sheets_service: GoogleSheetsService,
     ):
         """Initialize admin handler."""
         self.admin_repo = admin_repo
@@ -48,6 +56,8 @@ class AdminHandler:
         self.resident_service = resident_service
         self.payment_service = payment_service
         self.rotation_service = rotation_service
+        self.openai_service = openai_service
+        self.sheets_service = sheets_service
 
     def get_handlers(self) -> list:
         """Get Telegram handlers for admin commands."""
@@ -76,6 +86,19 @@ class AdminHandler:
             CommandHandler("setreminders", self.handle_setreminders),
             CommandHandler("status", self.handle_status),
             CommandHandler("import", self.handle_import),
+            CommandHandler("importsheet", self.handle_importsheet),
+            CommandHandler("confirmimport", self.handle_confirmimport),
+            # Onboarding
+            CommandHandler("onboard", self.handle_onboard),
+            CommandHandler("assign", self.handle_assign),
+            # Force test commands
+            CommandHandler("forcegarbageduty", self.handle_forcegarbageduty),
+            CommandHandler("forcegarbagedm", self.handle_forcegarbagedm),
+            CommandHandler("forcepaymentdm", self.handle_forcepaymentdm),
+            CommandHandler("forcemonthly", self.handle_forcemonthly),
+            # Bot start reminders
+            CommandHandler("notstarted", self.handle_notstarted),
+            CommandHandler("remind", self.handle_remind),
         ]
 
     async def _check_admin(self, update: Update) -> bool:
@@ -96,6 +119,21 @@ class AdminHandler:
             await update.message.reply_text("⛔ Нет доступа")
             logger.warning("unauthorized_admin_attempt", telegram_id=user.id)
         return is_admin
+
+    async def _reply_dm(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE, text: str
+    ) -> None:
+        """Send reply to admin's DM instead of group.
+
+        Args:
+            update: Telegram update
+            context: Callback context
+            text: Message text
+        """
+        await context.bot.send_message(
+            chat_id=update.effective_user.id,
+            text=text,
+        )
 
     # Room management
 
@@ -733,3 +771,597 @@ class AdminHandler:
                 result += f"\n...и ещё {len(errors) - 5}"
 
         await update.message.reply_text(result)
+
+    async def handle_importsheet(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Handle /importsheet <url> command - import rooms from Google Sheets."""
+        if not await self._check_admin(update):
+            return
+
+        if not context.args:
+            await update.message.reply_text(
+                "📊 Импорт из Google Sheets\n\n"
+                "Использование: /importsheet <url>\n\n"
+                "Пример:\n"
+                "/importsheet https://docs.google.com/spreadsheets/d/xxx/edit\n\n"
+                "⚠️ Таблица должна быть публичной "
+                "(\"Все у кого есть ссылка\" → \"Читатель\")"
+            )
+            return
+
+        url = context.args[0]
+        await update.message.reply_text("⏳ Загружаю таблицу...")
+
+        # Fetch sheet data
+        try:
+            sheet_text = await self.sheets_service.fetch_sheet_as_text(url)
+        except ValueError as e:
+            await update.message.reply_text(f"❌ {e}")
+            return
+
+        if not sheet_text.strip():
+            await update.message.reply_text("❌ Таблица пуста")
+            return
+
+        # Parse with OpenAI
+        await update.message.reply_text("🤖 Анализирую данные...")
+
+        rooms = await self.openai_service.extract_rooms_from_text(sheet_text)
+
+        if not rooms:
+            await update.message.reply_text(
+                "❌ Не удалось найти комнаты в таблице.\n\n"
+                "Убедитесь, что в таблице есть колонки с названиями комнат "
+                "и суммами аренды."
+            )
+            return
+
+        # Show preview
+        lines = ["📋 Найдены комнаты:\n"]
+        for room in rooms:
+            rent_dollars = room["rent_amount"] / 100
+            lines.append(f"• {room['room_name']}: ${rent_dollars:,.0f}/мес")
+
+        lines.append("\nИмпортировать? Отправьте /confirmimport")
+
+        # Store rooms in context for confirmation
+        context.user_data["pending_import"] = rooms
+
+        await update.message.reply_text("\n".join(lines))
+
+    async def handle_confirmimport(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Handle /confirmimport command - confirm room import."""
+        if not await self._check_admin(update):
+            return
+
+        rooms = context.user_data.get("pending_import")
+        if not rooms:
+            await update.message.reply_text(
+                "❌ Нет данных для импорта. Сначала используйте /importsheet"
+            )
+            return
+
+        created = 0
+        updated = 0
+        errors = []
+
+        for room in rooms:
+            try:
+                existing = await self.room_repo.get_by_name(room["room_name"])
+                if existing:
+                    # Update rent if changed
+                    if existing["rent_amount"] != room["rent_amount"]:
+                        await self.room_repo.update_rent(
+                            existing["id"], room["rent_amount"]
+                        )
+                        updated += 1
+                else:
+                    # Create new room
+                    await self.room_repo.create(
+                        room["room_name"], room["rent_amount"]
+                    )
+                    created += 1
+
+                # Log action
+                await self.admin_repo.log_action(
+                    admin_id=update.effective_user.id,
+                    action="room.import",
+                    entity_type="room",
+                    entity_id=None,
+                    changes=json.dumps(room),
+                )
+
+            except Exception as e:
+                errors.append(f"{room['room_name']}: {e}")
+
+        # Clear pending import
+        context.user_data.pop("pending_import", None)
+
+        result = f"✅ Импорт завершён\nСоздано: {created}\nОбновлено: {updated}"
+        if errors:
+            result += f"\n\n⚠️ Ошибки:\n" + "\n".join(errors[:3])
+
+        await update.message.reply_text(result)
+        logger.info(
+            "sheet_import_completed",
+            created=created,
+            updated=updated,
+            by=update.effective_user.id,
+        )
+
+    async def handle_onboard(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Handle /onboard command - interactive member assignment.
+
+        Shows unclassified members and rooms, waits for assignment text.
+        """
+        if not await self._check_admin(update):
+            return
+
+        # Check if this is a reply with assignments
+        if context.args:
+            # User sent assignments inline: /onboard Slava - Believe
+            input_text = " ".join(context.args)
+            await self._process_onboard_assignments(update, context, input_text)
+            return
+
+        # Check if user_data has pending assignments (reply to previous /onboard)
+        if update.message.reply_to_message and context.user_data.get("onboard_message_id"):
+            if update.message.reply_to_message.message_id == context.user_data["onboard_message_id"]:
+                input_text = update.message.text
+                await self._process_onboard_assignments(update, context, input_text)
+                return
+
+        # Get unclassified members
+        unclassified = await self.resident_repo.get_unclassified()
+
+        if not unclassified:
+            await update.message.reply_text(
+                "✅ Все участники классифицированы!\n\n"
+                "Используйте /listtenants для просмотра."
+            )
+            return
+
+        # Get available rooms
+        rooms = await self.room_repo.get_all_active()
+
+        # Format members list
+        lines = ["👥 Не классифицированы:\n"]
+        for m in unclassified:
+            name = m.get("first_name") or "—"
+            username = f" (@{m['telegram_username']})" if m.get("telegram_username") else ""
+            lines.append(f"• {name}{username}")
+
+        # Format rooms list
+        lines.append("\n🏠 Комнаты:")
+        for r in rooms:
+            rent = r["rent_amount"] / 100
+            lines.append(f"• {r['name']} (${rent:,.0f})")
+
+        lines.append("\n📝 Ответьте списком назначений:")
+        lines.append("Имя - Комната")
+        lines.append("Имя - Landlord")
+        lines.append("Имя - Friend")
+        lines.append("\nПример:")
+        lines.append("Slava - Believe")
+        lines.append("Andrew - Landlord")
+
+        # Store data for processing reply
+        context.user_data["onboard_members"] = unclassified
+        context.user_data["onboard_rooms"] = rooms
+
+        msg = await update.message.reply_text("\n".join(lines))
+        context.user_data["onboard_message_id"] = msg.message_id
+
+    async def _process_onboard_assignments(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE, input_text: str
+    ) -> None:
+        """Process onboard assignment text."""
+        members = context.user_data.get("onboard_members", [])
+        rooms = context.user_data.get("onboard_rooms", [])
+
+        if not members:
+            # Fetch fresh data
+            members = await self.resident_repo.get_unclassified()
+            rooms = await self.room_repo.get_all_active()
+
+        if not members:
+            await update.message.reply_text("Нет участников для назначения")
+            return
+
+        await update.message.reply_text("🤖 Обрабатываю назначения...")
+
+        # Parse with OpenAI
+        assignments = await self.openai_service.parse_member_assignments(
+            input_text=input_text,
+            members=members,
+            rooms=rooms,
+        )
+
+        if not assignments:
+            await update.message.reply_text(
+                "❌ Не удалось распознать назначения.\n\n"
+                "Попробуйте формат:\n"
+                "Имя - Комната\n"
+                "Имя - Landlord/Friend"
+            )
+            return
+
+        # Apply assignments
+        results = []
+        for a in assignments:
+            telegram_id = a["telegram_id"]
+            member_type = a["member_type"]
+            room_name = a.get("room_name")
+
+            try:
+                # Get member name for result message
+                member = next(
+                    (m for m in members if m["telegram_id"] == telegram_id),
+                    None
+                )
+                member_name = member.get("first_name") if member else str(telegram_id)
+
+                # Classify member
+                await self.resident_service.classify(
+                    telegram_id, member_type, update.effective_user.id
+                )
+
+                # Assign room if tenant
+                if member_type == "tenant" and room_name:
+                    await self.resident_service.assign_room(
+                        telegram_id, room_name, update.effective_user.id
+                    )
+                    results.append(f"✓ {member_name} → {room_name} (tenant)")
+                else:
+                    results.append(f"✓ {member_name} → {member_type}")
+
+            except Exception as e:
+                results.append(f"✗ {telegram_id}: {e}")
+
+        # Clear state
+        context.user_data.pop("onboard_members", None)
+        context.user_data.pop("onboard_rooms", None)
+        context.user_data.pop("onboard_message_id", None)
+
+        await update.message.reply_text(
+            "✅ Назначения применены:\n\n" + "\n".join(results)
+        )
+
+        logger.info(
+            "onboard_completed",
+            assignments=len(assignments),
+            by=update.effective_user.id,
+        )
+
+    async def handle_assign(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Handle /assign command - process assignment text.
+
+        Usage:
+            /assign Slava - Believe
+            Andrew - Landlord
+            Anton - Friend
+        """
+        if not await self._check_admin(update):
+            return
+
+        if not context.args:
+            await update.message.reply_text(
+                "📝 Использование:\n"
+                "/assign Имя - Комната\n"
+                "Имя - Landlord\n"
+                "Имя - Friend\n\n"
+                "Пример:\n"
+                "/assign Slava - Believe\n"
+                "Andrew - Landlord"
+            )
+            return
+
+        # Get the full message text after /assign
+        input_text = update.message.text.replace("/assign", "").strip()
+
+        await self._process_onboard_assignments(update, context, input_text)
+
+    # Force test commands
+
+    async def handle_forcegarbageduty(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Handle /forcegarbageduty - manually assign garbage duty for current week."""
+        if not await self._check_admin(update):
+            return
+
+        try:
+            # Get current week's duty assignment
+            assigned = await self.rotation_service.assign_weekly_duty()
+
+            if assigned:
+                name = assigned.get("first_name") or assigned.get("telegram_username") or "—"
+                await self._reply_dm(update, context,
+                    f"🗑 Garbage duty assigned:\n"
+                    f"• {name} (@{assigned.get('telegram_username', '—')})"
+                )
+                logger.info(
+                    "force_garbage_duty_assigned",
+                    resident_id=assigned["id"],
+                    by=update.effective_user.id,
+                )
+            else:
+                await self._reply_dm(update, context, "❌ No male tenants available for garbage duty")
+
+        except Exception as e:
+            await self._reply_dm(update, context, f"❌ Error: {e}")
+            logger.error("force_garbage_duty_failed", error=str(e))
+
+    async def handle_forcegarbagedm(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Handle /forcegarbagedm - send garbage reminder DM to current duty person."""
+        if not await self._check_admin(update):
+            return
+
+        try:
+            # Get current week's duty person
+            duty_info = await self.rotation_service.get_current_week_duty()
+
+            if not duty_info:
+                await self._reply_dm(update, context,
+                    "❌ No garbage duty assigned for this week.\n"
+                    "Use /forcegarbageduty first."
+                )
+                return
+
+            resident = duty_info.get("resident")
+            if not resident:
+                await self._reply_dm(update, context, "❌ Resident not found")
+                return
+
+            telegram_id = resident.get("telegram_id")
+            name = resident.get("first_name") or "there"
+
+            # Send DM
+            try:
+                await context.bot.send_message(
+                    chat_id=telegram_id,
+                    text=f"🗑 Привет, {name}! Напоминание: сегодня твоя очередь выносить мусор.\n\n"
+                         f"Не забудь вывезти баки до вечера!",
+                )
+                await self._reply_dm(update, context,
+                    f"✅ Garbage reminder sent to {name} ({telegram_id})"
+                )
+                logger.info("force_garbage_dm_sent", telegram_id=telegram_id)
+            except Exception as e:
+                await self._reply_dm(update, context, f"❌ Failed to send DM: {e}")
+
+        except Exception as e:
+            await self._reply_dm(update, context, f"❌ Error: {e}")
+            logger.error("force_garbage_dm_failed", error=str(e))
+
+    async def handle_forcepaymentdm(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Handle /forcepaymentdm - send payment reminder DMs to all unpaid tenants."""
+        if not await self._check_admin(update):
+            return
+
+        today = date.today()
+
+        try:
+            unpaid = await self.payment_service.get_unpaid_rooms(today.year, today.month)
+
+            if not unpaid:
+                await self._reply_dm(update, context, "✅ All rooms have paid for this month!")
+                return
+
+            sent = 0
+            failed = 0
+
+            for room in unpaid:
+                # Get tenants for this room
+                tenants = await self.resident_repo.get_tenants_by_room(room["room_id"])
+
+                rent_due = max(0, room["rent_amount_due"] - room["rent_paid"])
+                cleaning_due = max(0, room["cleaning_amount_due"] - room["cleaning_paid"])
+                total_due = rent_due + cleaning_due
+
+                for tenant in tenants:
+                    telegram_id = tenant.get("telegram_id")
+                    name = tenant.get("first_name") or "there"
+
+                    if not telegram_id:
+                        continue
+
+                    try:
+                        parts = []
+                        if rent_due > 0:
+                            parts.append(f"• Rent: ${rent_due/100:.0f}")
+                        if cleaning_due > 0:
+                            parts.append(f"• Cleaning: ${cleaning_due/100:.0f}")
+
+                        await context.bot.send_message(
+                            chat_id=telegram_id,
+                            text=f"💰 Привет, {name}! Напоминание об оплате за {today.month}/{today.year}:\n\n"
+                                 f"{chr(10).join(parts)}\n\n"
+                                 f"Total: ${total_due/100:.0f}\n\n"
+                                 f"Отправь скриншот оплаты в этот чат.",
+                        )
+                        sent += 1
+                    except Exception as e:
+                        logger.warning("payment_dm_failed", telegram_id=telegram_id, error=str(e))
+                        failed += 1
+
+            await self._reply_dm(update, context,
+                f"✅ Payment reminders sent\n"
+                f"• Sent: {sent}\n"
+                f"• Failed: {failed}"
+            )
+            logger.info("force_payment_dm_completed", sent=sent, failed=failed)
+
+        except Exception as e:
+            await self._reply_dm(update, context, f"❌ Error: {e}")
+            logger.error("force_payment_dm_failed", error=str(e))
+
+    async def handle_forcemonthly(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Handle /forcemonthly - trigger the monthly schedule job."""
+        if not await self._check_admin(update):
+            return
+
+        try:
+            from config.settings import get_settings
+            settings = get_settings()
+
+            today = date.today()
+            # Get next month
+            if today.month == 12:
+                next_year, next_month = today.year + 1, 1
+            else:
+                next_year, next_month = today.year, today.month + 1
+
+            month_names = ["", "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+                          "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"]
+
+            lines = [f"📅 Расписание на {month_names[next_month]} {next_year}\n"]
+
+            # 1. Garbage schedule
+            garbage_schedule = await self.rotation_service.generate_monthly_schedule()
+            if garbage_schedule:
+                lines.append("🗑 Вывоз мусора (среда):")
+                for week in garbage_schedule:
+                    name = week.get("first_name") or week.get("telegram_username") or "—"
+                    week_date = week.get("week_start", "")
+                    lines.append(f"  • {week_date}: {name}")
+            else:
+                lines.append("🗑 Нет мужчин-жильцов для ротации мусора")
+
+            # 2. Cleaning schedule
+            calendar_service = self.rotation_service.calendar_service
+            cleaning_tuesdays = calendar_service.get_cleaning_tuesdays(next_year, next_month)
+            if cleaning_tuesdays:
+                total_cleaning = len(cleaning_tuesdays) * settings.cleaning_cost_usd
+                lines.append(f"\n🧹 Уборка ({len(cleaning_tuesdays)}x вторник):")
+                for tuesday in cleaning_tuesdays:
+                    lines.append(f"  • {tuesday.strftime('%d.%m')}")
+                lines.append(f"  Итого: ${total_cleaning} (${settings.cleaning_cost_usd} x {len(cleaning_tuesdays)})")
+
+            # 3. Payment summary (current month)
+            # Get all rooms and check payment status
+            all_rooms = await self.room_repo.get_all_active()
+            unpaid_rooms = []
+
+            for room in all_rooms:
+                period = await self.payment_repo.get_or_create_period(
+                    room["id"], today.year, today.month,
+                    room["rent_amount"],
+                    calendar_service.calculate_cleaning_amount(today.year, today.month, settings.cleaning_cost_cents)
+                )
+                rent_left = max(0, period["rent_amount_due"] - period["rent_paid"])
+                cleaning_left = max(0, period["cleaning_amount_due"] - period["cleaning_paid"])
+                if rent_left > 0 or cleaning_left > 0:
+                    unpaid_rooms.append({
+                        "name": room["name"],
+                        "rent_left": rent_left,
+                        "cleaning_left": cleaning_left,
+                    })
+
+            if unpaid_rooms:
+                lines.append(f"\n💰 Неоплачено ({today.month}/{today.year}):")
+                for room in unpaid_rooms:
+                    total = room["rent_left"] + room["cleaning_left"]
+                    lines.append(f"  • {room['name']}: ${total/100:.0f}")
+            elif all_rooms:
+                lines.append("\n✅ Все комнаты оплачены!")
+            else:
+                lines.append("\n⚠️ Нет комнат в системе")
+
+            full_message = "\n".join(lines)
+
+            # Send ONE message to group
+            await context.bot.send_message(
+                chat_id=settings.group_chat_id,
+                text=full_message,
+            )
+
+            # Send confirmation to admin DM (not group)
+            await context.bot.send_message(
+                chat_id=update.effective_user.id,
+                text="✅ Расписание отправлено в группу",
+            )
+            logger.info("force_monthly_completed", by=update.effective_user.id)
+
+        except Exception as e:
+            await context.bot.send_message(
+                chat_id=update.effective_user.id,
+                text=f"❌ Error: {e}",
+            )
+            logger.error("force_monthly_failed", error=str(e))
+
+    # Bot start reminder commands
+
+    async def handle_notstarted(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Handle /notstarted - list tenants who haven't started the bot."""
+        if not await self._check_admin(update):
+            return
+
+        not_started = await self.resident_repo.get_tenants_without_bot()
+
+        if not not_started:
+            await self._reply_dm(update, context, "✅ Все жильцы запустили бота!")
+            return
+
+        lines = ["❌ Не запустили бота:\n"]
+        for t in not_started:
+            name = t.get("first_name") or "—"
+            username = f" (@{t['telegram_username']})" if t.get("telegram_username") else ""
+            lines.append(f"• {name}{username}")
+
+        await self._reply_dm(update, context, "\n".join(lines))
+
+    async def handle_remind(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Handle /remind - send group message reminding users to /start bot."""
+        if not await self._check_admin(update):
+            return
+
+        not_started = await self.resident_repo.get_tenants_without_bot()
+
+        if not not_started:
+            await self._reply_dm(update, context, "✅ Все жильцы запустили бота!")
+            return
+
+        # Build mentions list
+        mentions = []
+        for t in not_started:
+            if t.get("telegram_username"):
+                mentions.append(f"@{t['telegram_username']}")
+
+        if not mentions:
+            await self._reply_dm(update, context,
+                "❌ Нет пользователей с username для упоминания"
+            )
+            return
+
+        from config.settings import get_settings
+        settings = get_settings()
+
+        bot_info = await context.bot.get_me()
+        await context.bot.send_message(
+            chat_id=settings.group_chat_id,
+            text=f"📩 Напишите боту /start в личку (@{bot_info.username}):\n"
+                 f"{', '.join(mentions)}",
+        )
+
+        await self._reply_dm(update, context,
+            f"✅ Напоминание отправлено в группу ({len(mentions)} чел.)"
+        )
+        logger.info("remind_sent", count=len(mentions), by=update.effective_user.id)

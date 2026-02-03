@@ -29,6 +29,7 @@ from bot.services import (
     RotationService,
     PaymentService,
     OpenAIService,
+    GoogleSheetsService,
 )
 from bot.handlers import (
     AdminHandler,
@@ -116,7 +117,10 @@ async def setup_bot() -> Application:
     member_handler = MemberHandler(
         resident_service=resident_service,
         openai_service=openai_service,
+        room_repo=room_repo,
+        resident_repo=resident_repo,
         group_chat_id=settings.group_chat_id,
+        admin_ids=admin_ids,
     )
     garbage_handler = GarbageHandler(
         garbage_repo=garbage_repo,
@@ -130,6 +134,9 @@ async def setup_bot() -> Application:
         admin_ids=admin_ids,
         timeout_minutes=settings.conversation_timeout_minutes,
     )
+    # Initialize sheets service
+    sheets_service = GoogleSheetsService()
+
     admin_handler = AdminHandler(
         admin_repo=admin_repo,
         room_repo=room_repo,
@@ -140,6 +147,8 @@ async def setup_bot() -> Application:
         resident_service=resident_service,
         payment_service=payment_service,
         rotation_service=rotation_service,
+        openai_service=openai_service,
+        sheets_service=sheets_service,
     )
 
     # Register handlers
@@ -178,7 +187,7 @@ async def setup_bot() -> Application:
     payment_reminder_job = PaymentReminderJob(
         bot=app.bot,
         group_chat_id=settings.group_chat_id,
-        admin_username="admin",  # TODO: Get from settings
+        admin_username=settings.admin_username,
     )
 
     garbage_reminder_job = GarbageReminderJob(
@@ -259,6 +268,7 @@ def main() -> None:
 
     logger.info("starting_bot", version="1.0.0")
 
+    app = None
     # Run bot
     try:
         app = asyncio.get_event_loop().run_until_complete(setup_bot())
@@ -269,7 +279,8 @@ def main() -> None:
         logger.error("startup_failed", error=str(e))
         raise
     finally:
-        asyncio.get_event_loop().run_until_complete(shutdown(app))
+        if app:
+            asyncio.get_event_loop().run_until_complete(shutdown(app))
 
 
 if __name__ == "__main__":

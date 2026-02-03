@@ -1,5 +1,7 @@
 """Structured logging setup with structlog."""
 
+from __future__ import annotations
+
 import logging
 import sys
 from typing import Any

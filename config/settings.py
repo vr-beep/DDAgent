@@ -1,8 +1,10 @@
 """Application configuration with validation."""
 
+from __future__ import annotations
+
 from datetime import date
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -43,6 +45,9 @@ class Settings(BaseSettings):
 
     # Conversation
     conversation_timeout_minutes: int = Field(default=30, ge=1, description="Conversation timeout in minutes")
+
+    # Admin
+    admin_username: str = Field(default="admin", description="Admin username for payment reminder mentions")
 
     @field_validator("cleaning_reference_date", mode="before")
     @classmethod
