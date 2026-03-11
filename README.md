@@ -1,201 +1,268 @@
-# 🏠 DDAgent Bot - Quick Reference
+# DDAgent Bot
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![CI](https://github.com/vr-beep/DDAgent/workflows/CI/badge.svg)](https://github.com/vr-beep/DDAgent/actions)
-
-## What It Does
-Telegram bot for managing shared housing: **rent/cleaning payments**, **garbage rotation**, and **tenant management** (Russian UI).
+Telegram bot for managing shared housing: **rent/cleaning payments**, **garbage rotation**, and **tenant management**. Multi-tenant -- one bot instance serves unlimited groups. Russian UI.
 
 ---
 
-## 👤 FOR RESIDENTS
+## User Flows
 
-### Commands
-- `/start` - Register with bot
-- `/mystatus` - Check payment status
-- `/myduty` - See garbage schedule
+### 1. Landlord Sets Up a New House
 
-### Paying Rent/Cleaning
-1. Send payment screenshot to bot DM
-2. Bot extracts amount (AI-powered)
-3. Select: Rent / Cleaning / Both
-4. Wait for admin confirmation
-
----
-
-## 🔑 FOR ADMINS
-
-### Essential Commands
-```bash
-# Setup
-/addroom "Room A" 2200       # Add room ($2200/month)
-/importsheet <url>           # Bulk import from Google Sheets
-/setreminders 7,10,15        # Payment reminder days
-
-# Daily Operations
-/onboard                     # Classify new members
-/pending                     # View pending payments
-/confirm <id>                # Approve payment
-/unpaid                      # See who hasn't paid
-
-# Status Checks
-/status                      # System overview
-/listrooms                   # All rooms
-/listtenants                 # All residents
+```
+Landlord searches @DobryDomBot on Telegram
+        |
+        v
+Adds bot to their house group chat
+        |
+        v
+Bot posts intro message:
+  "Привет! Я бот Dobry Dom. Кто владелец?"
+  [ Я владелец ]   <-- inline button
+        |
+        v
+Landlord taps "Я владелец"
+        |
+        v
+Bot DMs landlord a setup wizard:
+        |
+  Q1: "Сколько стоит одна уборка? (например: 50)"
+        --> Landlord types: 50
+        |
+  Q2: "Дата последней уборки (YYYY-MM-DD):"
+        --> Landlord types: 2026-03-10
+        |
+  Q3: "Выберите часовой пояс:"
+        [ America/Los_Angeles ]
+        [ America/New_York    ]
+        [ Europe/Moscow       ]
+        [ Europe/Kyiv         ]
+        [ Asia/Almaty         ]
+        --> Landlord taps one
+        |
+        v
+Bot confirms in DM + group:
+  "Бот настроен и готов к работе!"
+        |
+        v
+Landlord adds rooms:
+  /addroom "Believe" 2200
+  /addroom "Dream" 1800
+   -- or --
+  /importsheet https://docs.google.com/spreadsheets/d/...
+        |
+        v
+  DONE. Bot is live for this group.
 ```
 
-### Member Management
-```bash
-/classify <id> tenant        # Set role (tenant/friend/landlord)
-/setgender <id> male         # Set gender (for garbage duty)
-/assignroom <id> "Room A"    # Assign room
+**Time: ~2 minutes. No terminal. No .env file. No deploy.**
+
+---
+
+### 2. New Tenant Joins
+
+```
+Tenant joins the Telegram group
+        |
+        v
+Tenant sends any message in group
+        |
+        v
+Bot auto-registers them, prompts:
+  "@tenant, напиши мне /start в личку"
+        |
+Bot DMs admin with role buttons:
+  "New member: Slava (@slava)"
+  [ Believe ] [ Dream ] [ Friend ] [ Landlord ]
+        |
+        v
+Admin taps a room button
+        |
+        v
+Bot assigns room + infers gender (for garbage duty)
+  "Assigned to Believe (tenant) [male]"
+        |
+        v
+Tenant writes /start to bot DM
+        |
+        v
+Bot confirms:
+  "Привет! Теперь я смогу отправлять напоминания."
+        |
+        v
+  DONE. Tenant is fully onboarded.
 ```
 
 ---
 
-## 🤖 AUTOMATION
+### 3. Tenant Pays Rent
 
+```
+Tenant sends payment screenshot to bot DM
+        |
+        v
+Bot processes with AI (OpenAI Vision):
+  "Обрабатываю скриншот... ⏳"
+        |
+  ┌─ Amount detected ──────────┐
+  │  "Сумма: $2200"            │
+  │  [ Аренда ] [ Уборка ]     │
+  │  [      Оба       ]        │
+  └────────────────────────────┘
+        |  (or manual entry if OCR fails)
+        v
+Tenant taps "Аренда"
+        |
+        v
+Bot records payment:
+  "Принято $2200. Остаток: $0"
+        |
+Bot forwards to admin:
+  "💰 Новый платёж #42
+   От: Slava @slava
+   Сумма: $2200 (аренда)
+   Подтвердить: /confirm 42"
+        |
+        v
+Admin types /confirm 42
+        |
+        v
+  Payment confirmed.
+```
+
+---
+
+### 4. Monthly Cycle (Automated)
+
+```
+Last day of month, 6pm
+        |
+        v
+Bot posts to EVERY active group:
+  "Расписание на апрель:
+   🗑 Вывоз мусора:
+     • 2 апр - @anton
+     • 9 апр - @dmitry
+     • 16 апр - @anton
+     • 23 апр - @dmitry
+
+   По уборкам будет 2, за уборку $50"
+        |
+        v
+2nd of month, 10am
+        |
+        v
+Bot posts payment reminder:
+  "Можно оплачивать аренду за следующий месяц.
+   Отправляйте скриншоты @admin."
+        |
+        v
+Every Wednesday, 11am
+        |
+        v
+Bot DMs the assigned person:
+  "Сегодня баки твои 🗑️"
+        |
+        v
+Days 7, 10, 15 (configurable)
+        |
+        v
+Bot DMs unpaid tenants:
+  "Напоминаю об оплате) Осталось: аренда $2200"
+```
+
+---
+
+### 5. Admin Daily Operations
+
+```
+/status          → System overview (rooms, tenants, unpaid)
+/pending         → Unconfirmed payments
+/confirm <id>    → Approve a payment
+/unpaid          → Who hasn't paid this month
+/listrooms       → All rooms with tenants
+/listtenants     → All residents with details
+/onboard         → Classify new unassigned members
+/addadmin <id>   → Add another admin
+```
+
+---
+
+## Quick Reference
+
+### Resident Commands (DM)
+| Command | What it does |
+|---------|-------------|
+| `/start` | Register with bot |
+| `/mystatus` | Check payment status |
+| `/myduty` | See garbage schedule |
+| Send photo | Submit payment proof |
+
+### Admin Commands (Group)
+| Command | What it does |
+|---------|-------------|
+| `/addroom "Name" 2200` | Add room with rent |
+| `/importsheet <url>` | Bulk import from Google Sheets |
+| `/confirm <id>` | Approve payment |
+| `/paid Room rent` | Mark manual payment |
+| `/onboard` | Classify new members |
+| `/classify <id> tenant` | Set role |
+| `/assignroom <id> "Room"` | Assign room |
+| `/setgender <id> male` | Set gender (garbage rotation) |
+| `/setreminders 7,10,15` | Payment follow-up days |
+| `/addadmin <id>` | Add another admin |
+| `/status` | System health |
+| `/forcemonthly` | Test monthly schedule |
+
+### Automated Jobs
 | When | What |
 |------|------|
-| **Last day, 6pm** | Next month's garbage/cleaning schedule posted |
-| **2nd, 10am** | Payment reminder to group |
-| **Wed, 11am** | DM garbage duty person |
-| **Days 7,10,15** | Follow-up reminders to unpaid |
+| Last day of month, 6pm | Post next month's schedule to all groups |
+| 2nd of month, 10am | Payment reminder in all groups |
+| Every Wednesday, 11am | DM garbage duty person |
+| Configurable days | Follow-up DMs to unpaid tenants |
 
 ---
 
-## 🔧 FEATURES
-
-✅ **AI Payment Processing** - OCR from screenshots (OpenAI Vision)
-✅ **Smart Rotation** - Fair garbage duty (male residents only)
-✅ **Auto Billing** - Monthly rent + cleaning costs
-✅ **Multi-Role** - Tenants, friends, landlords
-✅ **Partial Payments** - Tracks cumulative amounts
-✅ **Import Tools** - Google Sheets + CSV support
-
----
-
-## ⚙️ SETUP (.env)
-
-```env
-TELEGRAM_BOT_TOKEN=<BotFather token>
-GROUP_CHAT_ID=<group Telegram ID>
-OPENAI_API_KEY=<OpenAI key>
-INITIAL_ADMIN_ID=<your Telegram ID>
-CLEANING_COST_USD=50
-TIMEZONE=America/Los_Angeles
-```
-
----
-
-## 🔒 Security & Privacy
-
-DDAgent handles sensitive data responsibly:
-
-- **Local Storage**: All data in SQLite database on your server (not cloud)
-- **Environment Variables**: API keys via .env file (never committed to git)
-- **Minimal Permissions**: Bot needs only basic Telegram group permissions
-- **Data Stored**: Resident info, payment screenshots, schedules
-
-**Important**: Never commit `.env` files. Keep `TELEGRAM_BOT_TOKEN` and `OPENAI_API_KEY` secret.
-
-See [SECURITY.md](SECURITY.md) for vulnerability reporting.
-
----
-
-## 📊 DATA TRACKED
-
-- **Rooms** - Name, rent, active status
-- **Residents** - Role, gender, room, payment history
-- **Payments** - Screenshots, amounts, confirmation status
-- **Garbage Duty** - Weekly assignments, reminders
-
----
-
-## 🚀 QUICK START
-
-**Admin First Setup:**
-1. Configure `.env` → Start bot
-2. `/addroom` or `/importsheet` for rooms
-3. Let members join group
-4. `/onboard` to classify everyone
-5. Test with `/forcemonthly`
-
-**New Tenant:**
-1. Join group → `/start` in bot DM
-2. Admin assigns room
-3. Send payment screenshot when ready
-
----
-
-## 💡 KEY WORKFLOWS
-
-**Payment:** Screenshot → AI extract → Select type → Admin confirms
-**Garbage:** Auto-assign Wed → DM reminder → Weekly rotation
-**Monthly:** Post schedule → Remind day 2 → Follow-up days 7,10,15
-
----
-
-## 📋 USE CASES
-Co-living, student housing, communes, hostels (10-50 residents)
-
-**Tech:** Python + aiogram + SQLite + OpenAI + Google Sheets
-
----
-
-## 📚 Documentation
-
-- **[SETUP.md](SETUP.md)** - Complete installation and launch guide
-- **[API Documentation](#)** - Coming soon
-
----
-
-## 🛠️ Installation
+## Setup (Self-Hosted)
 
 ```bash
-# Clone and setup
-git clone <your-repo>
+git clone <repo>
 cd DDAgent
-python3 -m venv venv
-source venv/bin/activate
+python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-
-# Configure
-cp .env.example .env
-# Edit .env with your tokens
-
-# Initialize and run
-python3 -m database.migrate
-python3 -m bot.main
+cp .env.example .env   # Edit with your bot token + OpenAI key
+./run.sh
 ```
 
-See [SETUP.md](SETUP.md) for detailed instructions.
+`.env` only needs 3 values:
+```
+TELEGRAM_BOT_TOKEN=<from @BotFather>
+OPENAI_API_KEY=<your key>
+DATABASE_PATH=./data/dobrydom.db
+```
+
+Everything else (rooms, tenants, schedules, timezones) is configured per-group through Telegram.
+
+### Running the Bot
+
+Use `run.sh` to manage the bot process. It handles PID tracking, kills stale instances, and cleans up WAL files automatically.
+
+```bash
+./run.sh              # Start (kills old instance if running)
+./run.sh stop         # Stop the bot
+./run.sh status       # Check if bot is running
+./run.sh restart      # Stop + start
+./run.sh reset        # Wipe DB + restart (re-triggers setup wizard)
+```
 
 ---
 
-## 📝 Contributing
+## Architecture
 
-Contributions welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for:
-- Development setup
-- Code style guidelines
-- Testing requirements
-- Pull request process
+- **Multi-tenant**: One bot instance, unlimited groups. Each group has its own rooms, tenants, schedules, and settings.
+- **Stack**: Python 3.11+ / python-telegram-bot / SQLite / OpenAI Vision
+- **Data**: All stored locally in SQLite. No cloud dependency beyond Telegram and OpenAI APIs.
 
 ---
 
-## 📄 License
-
-Licensed under the MIT License - see [LICENSE](LICENSE) file for details.
-
----
-
-## 🙏 Acknowledgments
-
-- [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot) - Telegram Bot API wrapper
-- [OpenAI](https://openai.com/) - Payment screenshot OCR
-- All contributors and testers
-
----
-
-**Made with ❤️ for shared living communities**
+**Made for shared living communities**

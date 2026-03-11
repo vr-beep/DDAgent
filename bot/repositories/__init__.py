@@ -1,17 +1,11 @@
-from .base import BaseRepository
-from .room_repository import RoomRepository
-from .resident_repository import ResidentRepository
-from .payment_repository import PaymentRepository
-from .garbage_repository import GarbageRepository
-from .settings_repository import SettingsRepository
 from .admin_repository import AdminRepository
+from .base import BaseRepository
+from .group_repository import GroupRepository
+from .reminder_repository import ReminderRepository
 
 __all__ = [
     "BaseRepository",
-    "RoomRepository",
-    "ResidentRepository",
-    "PaymentRepository",
-    "GarbageRepository",
-    "SettingsRepository",
     "AdminRepository",
+    "GroupRepository",
+    "ReminderRepository",
 ]

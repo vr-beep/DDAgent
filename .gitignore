@@ -56,6 +56,9 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
-# Data (keep import.csv template)
+# Data
 data/*.db
-!data/import.csv
+data/bot.pid
+
+# Scripts
+check.sh

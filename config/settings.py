@@ -1,10 +1,14 @@
-"""Application configuration with validation."""
+"""Application configuration with validation.
+
+Only infrastructure-level settings live here. Per-group settings
+(cleaning date, cost, timezone, admin_username) are stored in the
+database ``groups`` table and managed via Telegram setup wizard.
+"""
 
 from __future__ import annotations
 
-from datetime import date
 from pathlib import Path
-from typing import Optional, Union
+from typing import Optional
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -21,41 +25,16 @@ class Settings(BaseSettings):
 
     # Telegram
     telegram_bot_token: str = Field(..., description="Telegram bot token from @BotFather")
-    group_chat_id: int = Field(..., description="Telegram group chat ID")
-
-    # OpenAI
-    openai_api_key: str = Field(..., description="OpenAI API key")
-    openai_model: str = Field(default="gpt-4o-mini", description="OpenAI model for vision and text")
-
-    # Cleaning Configuration
-    cleaning_reference_date: date = Field(..., description="Reference date for cleaning schedule (YYYY-MM-DD)")
-    cleaning_cost_usd: int = Field(default=50, ge=1, description="Cost per cleaning in USD")
-
-    # Timezone
-    timezone: str = Field(default="America/Los_Angeles", description="Timezone for scheduling")
-
-    # Admin
-    initial_admin_id: int = Field(..., description="Initial admin telegram_id")
 
     # Database
     database_path: Path = Field(default=Path("./data/dobrydom.db"), description="SQLite database path")
 
     # Logging
     log_level: str = Field(default="INFO", description="Logging level")
+    json_log_output: bool = Field(default=False, description="Output JSON logs (for production)")
 
     # Conversation
     conversation_timeout_minutes: int = Field(default=30, ge=1, description="Conversation timeout in minutes")
-
-    # Admin
-    admin_username: str = Field(default="admin", description="Admin username for payment reminder mentions")
-
-    @field_validator("cleaning_reference_date", mode="before")
-    @classmethod
-    def parse_date(cls, v: str | date) -> date:
-        """Parse date from string if needed."""
-        if isinstance(v, date):
-            return v
-        return date.fromisoformat(v)
 
     @field_validator("database_path", mode="before")
     @classmethod
@@ -74,11 +53,6 @@ class Settings(BaseSettings):
         if v_upper not in valid_levels:
             raise ValueError(f"log_level must be one of {valid_levels}")
         return v_upper
-
-    @property
-    def cleaning_cost_cents(self) -> int:
-        """Get cleaning cost in cents."""
-        return self.cleaning_cost_usd * 100
 
 
 # Singleton instance - will be loaded on import
