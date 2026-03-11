@@ -26,7 +26,7 @@ stop_bot() {
     pkill -9 -f "bot\.main" 2>/dev/null || true
     sleep 0.5
     sqlite3 "$DB_FILE" "PRAGMA wal_checkpoint(TRUNCATE);" 2>/dev/null || true
-    rm -f "${DB_FILE}-shm"
+    rm -f "${DB_FILE}-shm" "${DB_FILE}-wal"
 }
 
 start_bot() {

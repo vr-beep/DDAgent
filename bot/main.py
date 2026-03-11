@@ -128,8 +128,9 @@ def main() -> None:
     logger.info("pid_written", pid=os.getpid(), path=str(PID_FILE))
 
     app = None
+    loop = asyncio.new_event_loop()
     try:
-        app = asyncio.new_event_loop().run_until_complete(setup_bot())
+        app = loop.run_until_complete(setup_bot())
         app.run_polling(drop_pending_updates=True)
     except KeyboardInterrupt:
         logger.info("interrupted")
@@ -138,7 +139,8 @@ def main() -> None:
         raise
     finally:
         if app:
-            asyncio.new_event_loop().run_until_complete(shutdown(app))
+            loop.run_until_complete(shutdown(app))
+        loop.close()
         remove_pid()
 
 
