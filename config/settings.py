@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     # Conversation
     conversation_timeout_minutes: int = Field(default=30, ge=1, description="Conversation timeout in minutes")
 
+    # Google Sheets (optional — only needed for custom reminders)
+    google_service_account_file: Optional[Path] = Field(
+        default=None, description="Path to Google service account JSON key file"
+    )
+
     @field_validator("database_path", mode="before")
     @classmethod
     def parse_path(cls, v: str | Path) -> Path:
