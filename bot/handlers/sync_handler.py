@@ -1,6 +1,9 @@
 """Handler for /sync command — pulls Google Sheet into DB."""
 
+from __future__ import annotations
+
 import asyncio
+from typing import Optional
 
 from telegram import Update
 from telegram.ext import CommandHandler, ContextTypes, filters
@@ -23,7 +26,7 @@ class SyncHandler:
         admin_repo: AdminRepository,
         group_repo: GroupRepository,
         reminder_repo: ReminderRepository,
-        sheets_client: SheetsClient | None,
+        sheets_client: Optional[SheetsClient],
     ):
         self.admin_repo = admin_repo
         self.group_repo = group_repo
