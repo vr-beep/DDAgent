@@ -105,6 +105,60 @@ class TestSyncSkipsUnchanged:
         reminder_repo.upsert_from_sheet.assert_not_called()
 
 
+class TestSyncEmptySheet:
+    @pytest.mark.asyncio
+    async def test_empty_sheet_returns_error(self, service, repos):
+        group_repo, reminder_repo = repos
+        ws = MagicMock()
+        ws.get_all_values.return_value = [HEADER]  # header only, no data
+
+        result = await service.sync_from_worksheet(group_id=1, worksheet=ws)
+
+        assert result.synced == 0
+        assert len(result.errors) == 1
+        assert "пуста" in result.errors[0]
+        reminder_repo.upsert_from_sheet.assert_not_called()
+        reminder_repo.soft_delete_missing.assert_not_called()
+
+
+class TestSyncDuplicateID:
+    @pytest.mark.asyncio
+    async def test_duplicate_id_rejected(self, service, repos):
+        group_repo, reminder_repo = repos
+        group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": None}
+        rows = [
+            ["1", "First", "daily", "", "", "", "08:00", "TRUE"],
+            ["1", "Duplicate", "daily", "", "", "", "09:00", "TRUE"],
+        ]
+        ws = _make_worksheet(rows)
+
+        result = await service.sync_from_worksheet(group_id=1, worksheet=ws)
+
+        assert result.synced == 1
+        assert len(result.errors) == 1
+        assert "дублирующийся ID" in result.errors[0]
+        assert reminder_repo.upsert_from_sheet.call_count == 1
+
+
+class TestSyncDeactivatesPastDate:
+    @pytest.mark.asyncio
+    async def test_past_date_deactivated(self, service, repos):
+        group_repo, reminder_repo = repos
+        group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": None}
+        rows = [
+            ["1", "Past event", "date", "", "2020-01-01", "", "10:00", "TRUE"],
+        ]
+        ws = _make_worksheet(rows)
+
+        result = await service.sync_from_worksheet(group_id=1, worksheet=ws)
+
+        assert result.synced == 1
+        assert any("деактивировано" in e for e in result.errors)
+        call_args = reminder_repo.upsert_from_sheet.call_args
+        parsed_row = call_args[0][1]
+        assert parsed_row["active"] is False
+
+
 class TestSyncHandlesInactive:
     @pytest.mark.asyncio
     async def test_inactive_rows_still_synced(self, service, repos):

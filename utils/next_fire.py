@@ -50,16 +50,35 @@ def get_next_fire_date(
             candidate += timedelta(days=1)
         return candidate
 
+    if schedule_type == "date":
+        ref_str = reminder.get("reference_date")
+        if not ref_str:
+            return datetime.combine(today, fire_time, tzinfo=now.tzinfo)
+        target_date = date.fromisoformat(ref_str)
+        return datetime.combine(target_date, fire_time, tzinfo=now.tzinfo)
+
     if schedule_type == "weekly":
+        interval_val = reminder.get("interval_val") or 1
         target_weekday = schedule_day  # 0=Mon … 6=Sun
         days_ahead = (target_weekday - today.weekday()) % 7
         candidate_date = today + timedelta(days=days_ahead)
+
+        if interval_val > 1:
+            ref_str = reminder.get("reference_date")
+            if ref_str:
+                ref_date = date.fromisoformat(ref_str)
+                weeks_diff = (candidate_date - ref_date).days // 7
+                remainder = weeks_diff % interval_val
+                if remainder != 0:
+                    candidate_date += timedelta(weeks=(interval_val - remainder))
+
         candidate = datetime.combine(candidate_date, fire_time, tzinfo=now.tzinfo)
         if candidate <= now:
-            candidate += timedelta(weeks=1)
+            candidate += timedelta(weeks=interval_val)
         return candidate
 
     if schedule_type == "monthly":
+        interval_val = reminder.get("interval_val") or 1
         target_day = schedule_day
         candidate_date = _next_monthly_date(today, target_day)
         candidate = datetime.combine(candidate_date, fire_time, tzinfo=now.tzinfo)
@@ -68,6 +87,24 @@ def get_next_fire_date(
                 today + timedelta(days=1), target_day
             )
             candidate = datetime.combine(candidate_date, fire_time, tzinfo=now.tzinfo)
+
+        if interval_val > 1:
+            ref_str = reminder.get("reference_date")
+            if ref_str:
+                ref_date = date.fromisoformat(ref_str)
+                # Compute months difference from reference
+                months_diff = (candidate_date.year - ref_date.year) * 12 + (candidate_date.month - ref_date.month)
+                remainder = months_diff % interval_val
+                if remainder != 0:
+                    # Advance to next aligned month
+                    advance = interval_val - remainder
+                    new_month = candidate_date.month + advance
+                    new_year = candidate_date.year + (new_month - 1) // 12
+                    new_month = (new_month - 1) % 12 + 1
+                    last_day = calendar.monthrange(new_year, new_month)[1]
+                    candidate_date = date(new_year, new_month, min(target_day, last_day))
+                    candidate = datetime.combine(candidate_date, fire_time, tzinfo=now.tzinfo)
+
         return candidate
 
     if schedule_type == "biweekly":

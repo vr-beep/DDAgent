@@ -1,5 +1,6 @@
 """Settings handler for changing bot configuration (UC-2)."""
 
+import asyncio
 from datetime import datetime
 from enum import IntEnum, auto
 from typing import Optional
@@ -274,9 +275,9 @@ class SettingsHandler:
             seed_rows = SheetsClient.build_seed_rows(reminders)
 
             group = await self.group_repo.get_by_id(group_id)
-            title = f"DDAgent — {group.get('title', 'Group')}"
-            sheet_url = self.sheets_client.create_sheet(title, seed_rows=seed_rows)
-            self.sheets_client.share_with_anyone(sheet_url)
+            title = f"DDAgent — {group.get('name', 'Group')}"
+            sheet_url = await asyncio.to_thread(self.sheets_client.create_sheet, title, seed_rows)
+            await asyncio.to_thread(self.sheets_client.share_with_anyone, sheet_url)
 
             await self.group_repo.update_sheet_url(group_id, sheet_url)
 

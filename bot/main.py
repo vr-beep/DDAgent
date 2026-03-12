@@ -118,11 +118,12 @@ async def post_init(app: Application) -> None:
     async def nightly_sync_callback(context):
         if not sheets_client:
             return
+        import asyncio as _asyncio
         for group in await group_repo.get_all_active():
             if not group.get("sheet_url"):
                 continue
             try:
-                ws = sheets_client.open_by_url(group["sheet_url"])
+                ws = await _asyncio.to_thread(sheets_client.open_by_url, group["sheet_url"])
                 await sync_service.sync_from_worksheet(group["id"], ws)
             except Exception as e:
                 logger.error("nightly_sync_failed", group_id=group["id"], error=str(e))

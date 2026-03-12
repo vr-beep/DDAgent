@@ -1,5 +1,7 @@
 """Handler for /sync command — pulls Google Sheet into DB."""
 
+import asyncio
+
 from telegram import Update
 from telegram.ext import CommandHandler, ContextTypes, filters
 
@@ -65,7 +67,7 @@ class SyncHandler:
         await update.message.reply_text("Синхронизирую... ⏳")
 
         try:
-            worksheet = self.sheets_client.open_by_url(group["sheet_url"])
+            worksheet = await asyncio.to_thread(self.sheets_client.open_by_url, group["sheet_url"])
             result = await self.sync_service.sync_from_worksheet(group_id, worksheet)
         except Exception as e:
             logger.error("sync_failed", group_id=group_id, error=str(e))

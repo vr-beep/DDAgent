@@ -120,6 +120,7 @@ class ReminderRepository(BaseRepository):
     async def upsert_from_sheet(self, group_id: int, row: dict) -> None:
         """Insert or update a reminder from a parsed sheet row."""
         active_val = 0 if row.get("active") is False else 1
+        interval_val = row.get("interval_val")
         existing = await self.db.fetchone(
             "SELECT id FROM reminders WHERE group_id = ? AND sheet_row_id = ?",
             (group_id, row["sheet_row_id"]),
@@ -129,21 +130,21 @@ class ReminderRepository(BaseRepository):
                 """UPDATE reminders
                    SET name = ?, text = ?, schedule_type = ?, schedule_day = ?,
                        schedule_time = ?, reference_date = ?, active = ?,
-                       updated_at = CURRENT_TIMESTAMP
+                       interval_val = ?, updated_at = CURRENT_TIMESTAMP
                    WHERE group_id = ? AND sheet_row_id = ?""",
                 (row["name"], row["text"], row["schedule_type"],
                  row["schedule_day"], row["schedule_time"], row["reference_date"],
-                 active_val, group_id, row["sheet_row_id"]),
+                 active_val, interval_val, group_id, row["sheet_row_id"]),
             )
         else:
             await self.db.execute(
                 """INSERT INTO reminders
                        (group_id, type, name, text, schedule_type, schedule_day,
-                        schedule_time, reference_date, sheet_row_id, active)
-                   VALUES (?, 'custom', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        schedule_time, reference_date, sheet_row_id, active, interval_val)
+                   VALUES (?, 'custom', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (group_id, row["name"], row["text"], row["schedule_type"],
                  row["schedule_day"], row["schedule_time"], row["reference_date"],
-                 row["sheet_row_id"], active_val),
+                 row["sheet_row_id"], active_val, interval_val),
             )
 
     async def soft_delete_missing(self, group_id: int, keep_sheet_row_ids: list[int]) -> int:

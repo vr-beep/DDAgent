@@ -2,6 +2,7 @@
 
 import hashlib
 from dataclasses import dataclass, field
+from datetime import date
 
 from bot.services.sheet_parser import parse_sheet_row, SheetParseError
 
@@ -34,6 +35,9 @@ class SheetsSyncService:
         # First row is header, rest is content
         content_rows = all_values[1:]
 
+        if not content_rows:
+            return SyncResult(errors=["Таблица пуста (нет данных после заголовка)"])
+
         # Hash check
         content_hash = hashlib.sha256(str(content_rows).encode()).hexdigest()
         group = await self.group_repo.get_by_id(group_id)
@@ -42,6 +46,8 @@ class SheetsSyncService:
 
         result = SyncResult()
         synced_ids: list[int] = []
+        seen_ids: set[int] = set()
+        today = date.today()
 
         for i, row in enumerate(content_rows):
             row_number = i + 2  # 1-based, header is row 1
@@ -50,6 +56,23 @@ class SheetsSyncService:
             except SheetParseError as exc:
                 result.errors.append(str(exc))
                 continue
+
+            if parsed["sheet_row_id"] in seen_ids:
+                result.errors.append(f"Строка {row_number}: дублирующийся ID {parsed['sheet_row_id']}")
+                continue
+            seen_ids.add(parsed["sheet_row_id"])
+
+            # Auto-deactivate one-shot date reminders with past dates
+            if parsed["schedule_type"] == "date" and parsed.get("reference_date"):
+                try:
+                    target = date.fromisoformat(parsed["reference_date"])
+                    if target < today:
+                        parsed["active"] = False
+                        result.errors.append(
+                            f"Строка {row_number}: дата {parsed['reference_date']} в прошлом — деактивировано"
+                        )
+                except ValueError:
+                    pass
 
             await self.reminder_repo.upsert_from_sheet(group_id, parsed)
             synced_ids.append(parsed["sheet_row_id"])
