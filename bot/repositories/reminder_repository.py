@@ -117,3 +117,53 @@ class ReminderRepository(BaseRepository):
             return 0
         return await self._update("reminders", "id", reminder_id, fields)
 
+    async def upsert_from_sheet(self, group_id: int, row: dict) -> None:
+        """Insert or update a reminder from a parsed sheet row."""
+        active_val = 0 if row.get("active") is False else 1
+        existing = await self.db.fetchone(
+            "SELECT id FROM reminders WHERE group_id = ? AND sheet_row_id = ?",
+            (group_id, row["sheet_row_id"]),
+        )
+        if existing:
+            await self.db.execute(
+                """UPDATE reminders
+                   SET name = ?, text = ?, schedule_type = ?, schedule_day = ?,
+                       schedule_time = ?, reference_date = ?, active = ?,
+                       updated_at = CURRENT_TIMESTAMP
+                   WHERE group_id = ? AND sheet_row_id = ?""",
+                (row["name"], row["text"], row["schedule_type"],
+                 row["schedule_day"], row["schedule_time"], row["reference_date"],
+                 active_val, group_id, row["sheet_row_id"]),
+            )
+        else:
+            await self.db.execute(
+                """INSERT INTO reminders
+                       (group_id, type, name, text, schedule_type, schedule_day,
+                        schedule_time, reference_date, sheet_row_id, active)
+                   VALUES (?, 'custom', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (group_id, row["name"], row["text"], row["schedule_type"],
+                 row["schedule_day"], row["schedule_time"], row["reference_date"],
+                 row["sheet_row_id"], active_val),
+            )
+
+    async def soft_delete_missing(self, group_id: int, keep_sheet_row_ids: list[int]) -> int:
+        """Soft-delete reminders whose sheet_row_id is not in keep list."""
+        if not keep_sheet_row_ids:
+            cursor = await self.db.execute(
+                "UPDATE reminders SET active = 0 WHERE group_id = ? AND sheet_row_id IS NOT NULL",
+                (group_id,),
+            )
+            return cursor.rowcount
+        placeholders = ",".join("?" * len(keep_sheet_row_ids))
+        cursor = await self.db.execute(
+            f"""UPDATE reminders SET active = 0
+                WHERE group_id = ? AND sheet_row_id IS NOT NULL
+                AND sheet_row_id NOT IN ({placeholders})""",
+            (group_id, *keep_sheet_row_ids),
+        )
+        return cursor.rowcount
+
+    async def update_last_fired_at(self, reminder_id: int, fired_at: str) -> int:
+        """Update the last_fired_at timestamp for a reminder."""
+        return await self._update("reminders", "id", reminder_id, {"last_fired_at": fired_at})
+
