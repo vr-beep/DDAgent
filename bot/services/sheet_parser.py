@@ -31,7 +31,7 @@ def _cell(row: list[str], index: int) -> str:
     return ""
 
 
-def parse_row(row: list[str], row_number: int) -> dict[str, Any]:
+def parse_sheet_row(row: list[str], row_number: int) -> dict[str, Any]:
     """Parse a raw sheet row into a dict suitable for ReminderRepository.upsert_from_sheet.
 
     Args:
@@ -78,7 +78,7 @@ def parse_row(row: list[str], row_number: int) -> dict[str, Any]:
         "reference_date": None,
     }
 
-    if active_str == "FALSE":
+    if active_str in ("FALSE", "NO", "НЕТ", "0"):
         result["active"] = False
 
     if freq == "daily":
@@ -106,11 +106,14 @@ def parse_row(row: list[str], row_number: int) -> dict[str, Any]:
         if interval_val == 2:
             result["schedule_type"] = "biweekly"
         else:
-            result["schedule_type"] = "biweekly"  # fallback for now
+            result["schedule_type"] = "weekly"
+            result["interval_val"] = interval_val
         result["reference_date"] = start or None
 
     elif freq == "months":
+        interval_val = int(interval) if interval else 1
         result["schedule_type"] = "monthly"
+        result["interval_val"] = interval_val
         result["reference_date"] = start or None
 
     elif freq == "date":
