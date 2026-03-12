@@ -65,6 +65,7 @@ async def post_init(app: Application) -> None:
         admin_repo=admin_repo,
         group_repo=group_repo,
         reminder_repo=reminder_repo,
+        sheets_client=sheets_client,
     )
 
     test_handler = TestHandler(

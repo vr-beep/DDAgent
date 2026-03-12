@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from enum import IntEnum, auto
+from typing import Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
@@ -16,6 +17,7 @@ from telegram.ext import (
 from bot.repositories.admin_repository import AdminRepository
 from bot.repositories.group_repository import GroupRepository
 from bot.repositories.reminder_repository import ReminderRepository
+from bot.services.sheets_client import SheetsClient
 from utils.date_parser import parse_russian_date
 from utils.logging import get_logger
 from utils.next_fire import DEFAULT_TZ, format_next_fire, get_next_fire_date
@@ -27,6 +29,7 @@ class _States(IntEnum):
     CHOOSING = auto()
     WAITING_NEW_DATE = auto()
     WAITING_ADMIN_INPUT = auto()
+    WAITING_SHEET_CONFIRM = auto()
 
 
 class SettingsHandler:
@@ -37,10 +40,12 @@ class SettingsHandler:
         admin_repo: AdminRepository,
         group_repo: GroupRepository,
         reminder_repo: ReminderRepository,
+        sheets_client: Optional[SheetsClient] = None,
     ):
         self.admin_repo = admin_repo
         self.group_repo = group_repo
         self.reminder_repo = reminder_repo
+        self.sheets_client = sheets_client
 
     def get_handlers(self) -> list:
         conversation = ConversationHandler(
@@ -111,11 +116,15 @@ class SettingsHandler:
         else:
             status_line = "Уборка не настроена"
 
-        keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("Изменить дату уборки", callback_data="settings:date")],
-            [InlineKeyboardButton("Добавить администратора", callback_data="settings:admin")],
-            [InlineKeyboardButton("Отмена", callback_data="settings:cancel")],
-        ])
+        buttons = []
+        if group.get("sheet_url"):
+            buttons.append([InlineKeyboardButton("Открыть таблицу", callback_data="settings:sheet_open")])
+        else:
+            buttons.append([InlineKeyboardButton("Изменить дату уборки", callback_data="settings:date")])
+            buttons.append([InlineKeyboardButton("Подключить таблицу", callback_data="settings:sheet")])
+        buttons.append([InlineKeyboardButton("Добавить администратора", callback_data="settings:admin")])
+        buttons.append([InlineKeyboardButton("Отмена", callback_data="settings:cancel")])
+        keyboard = InlineKeyboardMarkup(buttons)
 
         await update.message.reply_text(
             f"Вот текущие настройки 📋\n{status_line}",
@@ -145,6 +154,12 @@ class SettingsHandler:
                 "Перешлите сообщение от нового администратора или введите username."
             )
             return _States.WAITING_ADMIN_INPUT
+
+        if choice == "sheet":
+            return await self._handle_sheet_create(query, context)
+
+        if choice == "sheet_open":
+            return await self._handle_sheet_open(query, context)
 
         return await self._cancel(query, context)
 
@@ -232,6 +247,66 @@ class SettingsHandler:
         )
 
         logger.info("admin_added", telegram_id=new_admin.id, group_id=group_id)
+        self._clear_user_data(context)
+        return ConversationHandler.END
+
+    # ------------------------------------------------------------------
+    # Sheet linking
+    # ------------------------------------------------------------------
+
+    async def _handle_sheet_create(
+        self, query, context: ContextTypes.DEFAULT_TYPE
+    ) -> int:
+        """Create a new Google Sheet and link it to the group."""
+        if not self.sheets_client:
+            await query.edit_message_text(
+                "Google Sheets не настроен. Проверьте GOOGLE_SERVICE_ACCOUNT_FILE в .env."
+            )
+            self._clear_user_data(context)
+            return ConversationHandler.END
+
+        group_id = context.user_data["settings_group_id"]
+
+        await query.edit_message_text("Создаю таблицу... ⏳")
+
+        try:
+            reminders = await self.reminder_repo.get_all_active(group_id)
+            seed_rows = SheetsClient.build_seed_rows(reminders)
+
+            group = await self.group_repo.get_by_id(group_id)
+            title = f"DDAgent — {group.get('title', 'Group')}"
+            sheet_url = self.sheets_client.create_sheet(title, seed_rows=seed_rows)
+            self.sheets_client.share_with_anyone(sheet_url)
+
+            await self.group_repo.update_sheet_url(group_id, sheet_url)
+
+            await query.edit_message_text(
+                f"Таблица создана и подключена:\n{sheet_url}\n\n"
+                f"Используйте /sync для синхронизации изменений."
+            )
+            logger.info("sheet_created", group_id=group_id, url=sheet_url)
+        except Exception as e:
+            logger.error("sheet_create_failed", group_id=group_id, error=str(e))
+            await query.edit_message_text(f"Ошибка создания таблицы: {e}")
+
+        self._clear_user_data(context)
+        return ConversationHandler.END
+
+    async def _handle_sheet_open(
+        self, query, context: ContextTypes.DEFAULT_TYPE
+    ) -> int:
+        """Return the stored sheet URL."""
+        group_id = context.user_data["settings_group_id"]
+        group = await self.group_repo.get_by_id(group_id)
+        sheet_url = group.get("sheet_url", "") if group else ""
+
+        if sheet_url:
+            await query.edit_message_text(
+                f"Ваша таблица:\n{sheet_url}\n\nИспользуйте /sync для синхронизации."
+            )
+        else:
+            await query.edit_message_text("Таблица не подключена.")
+
         self._clear_user_data(context)
         return ConversationHandler.END
 
