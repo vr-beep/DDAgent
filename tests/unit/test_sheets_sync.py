@@ -1,0 +1,124 @@
+"""Tests for SheetsSyncService."""
+import hashlib
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from bot.services.sheets_sync import SheetsSyncService, SyncResult
+
+
+HEADER = ["ID", "Message", "Freq", "Interval", "Day", "Start", "Time", "Active"]
+
+
+def _make_worksheet(rows: list[list[str]]) -> MagicMock:
+    ws = MagicMock()
+    ws.get_all_values.return_value = [HEADER] + rows
+    return ws
+
+
+def _content_hash(rows: list[list[str]]) -> str:
+    raw = str(rows).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+@pytest.fixture
+def repos():
+    group_repo = AsyncMock()
+    reminder_repo = AsyncMock()
+    return group_repo, reminder_repo
+
+
+@pytest.fixture
+def service(repos):
+    return SheetsSyncService(group_repo=repos[0], reminder_repo=repos[1])
+
+
+class TestSyncCreatesReminders:
+    @pytest.mark.asyncio
+    async def test_syncs_valid_rows(self, service, repos):
+        group_repo, reminder_repo = repos
+        group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": None}
+        rows = [
+            ["1", "Daily hello", "daily", "", "", "", "08:00", "TRUE"],
+            ["2", "Weekly sync", "weekly", "", "Mon", "", "10:00", "TRUE"],
+        ]
+        ws = _make_worksheet(rows)
+
+        result = await service.sync_from_worksheet(group_id=1, worksheet=ws)
+
+        assert result.synced == 2
+        assert result.errors == []
+        assert result.skipped is False
+        assert reminder_repo.upsert_from_sheet.call_count == 2
+        reminder_repo.soft_delete_missing.assert_called_once_with(1, [1, 2])
+        group_repo.update_sheet_hash.assert_called_once()
+
+
+class TestSyncReportsErrors:
+    @pytest.mark.asyncio
+    async def test_invalid_rows_collected_as_errors(self, service, repos):
+        group_repo, reminder_repo = repos
+        group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": None}
+        rows = [
+            ["1", "Good", "daily", "", "", "", "08:00", "TRUE"],
+            ["2", "", "daily", "", "", "", "08:00", "TRUE"],  # missing message
+        ]
+        ws = _make_worksheet(rows)
+
+        result = await service.sync_from_worksheet(group_id=1, worksheet=ws)
+
+        assert result.synced == 1
+        assert len(result.errors) == 1
+        assert reminder_repo.upsert_from_sheet.call_count == 1
+
+
+class TestSyncSoftDeletes:
+    @pytest.mark.asyncio
+    async def test_soft_deletes_missing_rows(self, service, repos):
+        group_repo, reminder_repo = repos
+        group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": None}
+        rows = [
+            ["3", "Only this one", "daily", "", "", "", "10:00", "TRUE"],
+        ]
+        ws = _make_worksheet(rows)
+
+        result = await service.sync_from_worksheet(group_id=1, worksheet=ws)
+
+        reminder_repo.soft_delete_missing.assert_called_once_with(1, [3])
+
+
+class TestSyncSkipsUnchanged:
+    @pytest.mark.asyncio
+    async def test_skips_when_hash_matches(self, service, repos):
+        group_repo, reminder_repo = repos
+        rows = [
+            ["1", "Same data", "daily", "", "", "", "08:00", "TRUE"],
+        ]
+        existing_hash = _content_hash(rows)
+        group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": existing_hash}
+        ws = _make_worksheet(rows)
+
+        result = await service.sync_from_worksheet(group_id=1, worksheet=ws)
+
+        assert result.skipped is True
+        assert result.synced == 0
+        reminder_repo.upsert_from_sheet.assert_not_called()
+
+
+class TestSyncHandlesInactive:
+    @pytest.mark.asyncio
+    async def test_inactive_rows_still_synced(self, service, repos):
+        group_repo, reminder_repo = repos
+        group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": None}
+        rows = [
+            ["1", "Disabled", "daily", "", "", "", "10:00", "FALSE"],
+        ]
+        ws = _make_worksheet(rows)
+
+        result = await service.sync_from_worksheet(group_id=1, worksheet=ws)
+
+        assert result.synced == 1
+        reminder_repo.upsert_from_sheet.assert_called_once()
+        call_args = reminder_repo.upsert_from_sheet.call_args
+        parsed_row = call_args[0][1]
+        assert parsed_row["active"] is False
