@@ -4,6 +4,9 @@ python-telegram-bot[job-queue]==21.7
 # Database
 aiosqlite==0.19.0
 
+# Google Sheets
+gspread==6.1.4
+
 # Configuration
 python-dotenv==1.0.1
 pydantic==2.10.4

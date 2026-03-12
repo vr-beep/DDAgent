@@ -33,6 +33,7 @@ dependencies = [
     "pydantic==2.10.4",
     "pydantic-settings==2.7.1",
     "structlog==24.4.0",
+    "gspread==6.1.4",
 ]
 
 [project.optional-dependencies]
