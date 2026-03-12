@@ -30,6 +30,9 @@ class ReminderJob:
                     await self.bot.send_message(
                         chat_id=group["chat_id"], text=r["text"]
                     )
+                    await self.reminder_repo.update_last_fired_at(
+                        r["id"], now.isoformat()
+                    )
                     logger.info(
                         "reminder_fired",
                         reminder_id=r["id"],

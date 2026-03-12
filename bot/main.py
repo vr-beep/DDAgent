@@ -110,6 +110,25 @@ async def post_init(app: Application) -> None:
 
     app.job_queue.run_repeating(reminder_callback, interval=60, first=10)
 
+    # Nightly sheet sync (3:00 AM)
+    from datetime import time as dt_time
+    from bot.services.sheets_sync import SheetsSyncService
+    sync_service = SheetsSyncService(group_repo=group_repo, reminder_repo=reminder_repo)
+
+    async def nightly_sync_callback(context):
+        if not sheets_client:
+            return
+        for group in await group_repo.get_all_active():
+            if not group.get("sheet_url"):
+                continue
+            try:
+                ws = sheets_client.open_by_url(group["sheet_url"])
+                await sync_service.sync_from_worksheet(group["id"], ws)
+            except Exception as e:
+                logger.error("nightly_sync_failed", group_id=group["id"], error=str(e))
+
+    app.job_queue.run_daily(nightly_sync_callback, time=dt_time(3, 0))
+
     active_groups = await group_repo.get_all_active()
     logger.info(
         "bot_configured",
