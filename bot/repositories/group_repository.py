@@ -101,6 +101,14 @@ class GroupRepository(BaseRepository):
             "is_active": 0,
         })
 
+    async def update_sheet_url(self, group_id: int, sheet_url: str) -> int:
+        """Update the sheet_url for a group."""
+        return await self._update("groups", "id", group_id, {"sheet_url": sheet_url})
+
+    async def update_sheet_hash(self, group_id: int, sheet_hash: str) -> int:
+        """Update the sheet_hash for a group."""
+        return await self._update("groups", "id", group_id, {"sheet_hash": sheet_hash})
+
     async def delete(self, group_id: int) -> int:
         """Delete a group row. Cascades to reminders, admins, settings.
 
