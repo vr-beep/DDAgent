@@ -1,256 +1,106 @@
 # DDAgent Bot
 
-Telegram bot for managing shared housing: **rent/cleaning payments**, **garbage rotation**, and **tenant management**. Multi-tenant -- one bot instance serves unlimited groups. Russian UI.
+Telegram bot for shared housing groups: **scheduled reminders** with a setup wizard. Multi-tenant — one bot instance serves unlimited groups. Russian UI.
 
 ---
 
-## User Flows
+## How It Works
 
-### 1. Landlord Sets Up a New House
+### 1. Add Bot to Group
 
 ```
-Landlord searches @DobryDomBot on Telegram
+Add @YourBot to a Telegram group
         |
         v
-Adds bot to their house group chat
+Bot posts intro message with setup button
         |
         v
-Bot posts intro message:
-  "Привет! Я бот Dobry Dom. Кто владелец?"
-  [ Я владелец ]   <-- inline button
+Admin taps "Давайте начнём 👋" → deep-linked to DM
         |
         v
-Landlord taps "Я владелец"
+Setup wizard asks:
+  "Когда была последняя уборка? (например: 15 марта)"
         |
         v
-Bot DMs landlord a setup wizard:
-        |
-  Q1: "Сколько стоит одна уборка? (например: 50)"
-        --> Landlord types: 50
-        |
-  Q2: "Дата последней уборки (YYYY-MM-DD):"
-        --> Landlord types: 2026-03-10
-        |
-  Q3: "Выберите часовой пояс:"
-        [ America/Los_Angeles ]
-        [ America/New_York    ]
-        [ Europe/Moscow       ]
-        [ Europe/Kyiv         ]
-        [ Asia/Almaty         ]
-        --> Landlord taps one
-        |
-        v
-Bot confirms in DM + group:
-  "Бот настроен и готов к работе!"
-        |
-        v
-Landlord adds rooms:
-  /addroom "Believe" 2200
-  /addroom "Dream" 1800
-   -- or --
-  /importsheet https://docs.google.com/spreadsheets/d/...
-        |
-        v
-  DONE. Bot is live for this group.
+Bot creates default reminders and confirms in group:
+  "Группа настроена! Напоминания активны."
 ```
 
-**Time: ~2 minutes. No terminal. No .env file. No deploy.**
+**Time: ~30 seconds. No terminal. No config files.**
+
+### 2. Bot Sends Reminders Automatically
+
+The bot checks every 60 seconds for reminders that are due, then posts them to the group chat.
+
+Default reminders created during setup:
+| Schedule | Reminder |
+|----------|----------|
+| Every 2 weeks (from cleaning date) | Cleaning reminder |
+| 1st of month, 10:00 | Rent payment reminder |
+| 25th of month, 12:00 | Utility meter readings |
+
+### 3. Custom Reminders via Google Sheet
+
+1. `/settings` in DM → "Подключить таблицу" — bot creates a Google Sheet with your current reminders
+2. Edit the sheet: add, remove, or modify reminder rows
+3. `/sync` to apply changes (also auto-syncs nightly at 3:00 AM)
+
+Requires `GOOGLE_SERVICE_ACCOUNT_FILE` in `.env` (optional — bot works without it).
+
+### 4. Admin Manages Settings
+
+Admins use `/settings` in DM to:
+- Link/open Google Sheet for custom reminders
+- Change the cleaning reference date (when no sheet linked)
+- Add other admins (by username or forwarded message)
 
 ---
 
-### 2. New Tenant Joins
+## Commands
 
-```
-Tenant joins the Telegram group
-        |
-        v
-Tenant sends any message in group
-        |
-        v
-Bot auto-registers them, prompts:
-  "@tenant, напиши мне /start в личку"
-        |
-Bot DMs admin with role buttons:
-  "New member: Slava (@slava)"
-  [ Believe ] [ Dream ] [ Friend ] [ Landlord ]
-        |
-        v
-Admin taps a room button
-        |
-        v
-Bot assigns room + infers gender (for garbage duty)
-  "Assigned to Believe (tenant) [male]"
-        |
-        v
-Tenant writes /start to bot DM
-        |
-        v
-Bot confirms:
-  "Привет! Теперь я смогу отправлять напоминания."
-        |
-        v
-  DONE. Tenant is fully onboarded.
-```
-
----
-
-### 3. Tenant Pays Rent
-
-```
-Tenant sends payment screenshot to bot DM
-        |
-        v
-Bot processes with AI (OpenAI Vision):
-  "Обрабатываю скриншот... ⏳"
-        |
-  ┌─ Amount detected ──────────┐
-  │  "Сумма: $2200"            │
-  │  [ Аренда ] [ Уборка ]     │
-  │  [      Оба       ]        │
-  └────────────────────────────┘
-        |  (or manual entry if OCR fails)
-        v
-Tenant taps "Аренда"
-        |
-        v
-Bot records payment:
-  "Принято $2200. Остаток: $0"
-        |
-Bot forwards to admin:
-  "💰 Новый платёж #42
-   От: Slava @slava
-   Сумма: $2200 (аренда)
-   Подтвердить: /confirm 42"
-        |
-        v
-Admin types /confirm 42
-        |
-        v
-  Payment confirmed.
-```
-
----
-
-### 4. Monthly Cycle (Automated)
-
-```
-Last day of month, 6pm
-        |
-        v
-Bot posts to EVERY active group:
-  "Расписание на апрель:
-   🗑 Вывоз мусора:
-     • 2 апр - @anton
-     • 9 апр - @dmitry
-     • 16 апр - @anton
-     • 23 апр - @dmitry
-
-   По уборкам будет 2, за уборку $50"
-        |
-        v
-2nd of month, 10am
-        |
-        v
-Bot posts payment reminder:
-  "Можно оплачивать аренду за следующий месяц.
-   Отправляйте скриншоты @admin."
-        |
-        v
-Every Wednesday, 11am
-        |
-        v
-Bot DMs the assigned person:
-  "Сегодня баки твои 🗑️"
-        |
-        v
-Days 7, 10, 15 (configurable)
-        |
-        v
-Bot DMs unpaid tenants:
-  "Напоминаю об оплате) Осталось: аренда $2200"
-```
-
----
-
-### 5. Admin Daily Operations
-
-```
-/status          → System overview (rooms, tenants, unpaid)
-/pending         → Unconfirmed payments
-/confirm <id>    → Approve a payment
-/unpaid          → Who hasn't paid this month
-/listrooms       → All rooms with tenants
-/listtenants     → All residents with details
-/onboard         → Classify new unassigned members
-/addadmin <id>   → Add another admin
-```
-
----
-
-## Quick Reference
-
-### Resident Commands (DM)
-| Command | What it does |
-|---------|-------------|
-| `/start` | Register with bot |
-| `/mystatus` | Check payment status |
-| `/myduty` | See garbage schedule |
-| Send photo | Submit payment proof |
-
-### Admin Commands (Group)
-| Command | What it does |
-|---------|-------------|
-| `/addroom "Name" 2200` | Add room with rent |
-| `/importsheet <url>` | Bulk import from Google Sheets |
-| `/confirm <id>` | Approve payment |
-| `/paid Room rent` | Mark manual payment |
-| `/onboard` | Classify new members |
-| `/classify <id> tenant` | Set role |
-| `/assignroom <id> "Room"` | Assign room |
-| `/setgender <id> male` | Set gender (garbage rotation) |
-| `/setreminders 7,10,15` | Payment follow-up days |
-| `/addadmin <id>` | Add another admin |
-| `/status` | System health |
-| `/forcemonthly` | Test monthly schedule |
-
-### Automated Jobs
-| When | What |
-|------|------|
-| Last day of month, 6pm | Post next month's schedule to all groups |
-| 2nd of month, 10am | Payment reminder in all groups |
-| Every Wednesday, 11am | DM garbage duty person |
-| Configurable days | Follow-up DMs to unpaid tenants |
+| Command | Where | What it does |
+|---------|-------|-------------|
+| `/start` | Group | Triggers setup wizard (first time) |
+| `/settings` | DM | Configure group settings (admin only) |
+| `/sync` | DM | Pull latest changes from Google Sheet |
+| `/test` | Group | Fire all reminders now (for testing) |
+| `/reset` | Group | Wipe group data and re-run setup |
 
 ---
 
 ## Setup (Self-Hosted)
 
 ```bash
-git clone <repo>
+git clone https://github.com/vr-beep/DDAgent.git
 cd DDAgent
 python3 -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env   # Edit with your bot token + OpenAI key
+pip install -e ".[dev]"
+cp .env.example .env   # Edit with your bot token
 ./run.sh
 ```
 
-`.env` only needs 3 values:
+`.env` needs only:
 ```
 TELEGRAM_BOT_TOKEN=<from @BotFather>
-OPENAI_API_KEY=<your key>
-DATABASE_PATH=./data/dobrydom.db
 ```
 
-Everything else (rooms, tenants, schedules, timezones) is configured per-group through Telegram.
+Optional settings:
+```
+DATABASE_PATH=./data/dobrydom.db
+LOG_LEVEL=INFO
+JSON_LOG_OUTPUT=false
+CONVERSATION_TIMEOUT_MINUTES=30
 
-### Running the Bot
+# Google Sheets (for custom reminders)
+# GOOGLE_SERVICE_ACCOUNT_FILE=./credentials/service-account.json
+```
 
-Use `run.sh` to manage the bot process. It handles PID tracking, kills stale instances, and cleans up WAL files automatically.
+### Managing the Bot
 
 ```bash
 ./run.sh              # Start (kills old instance if running)
 ./run.sh stop         # Stop the bot
-./run.sh status       # Check if bot is running
+./run.sh status       # Check if running
 ./run.sh restart      # Stop + start
 ./run.sh reset        # Wipe DB + restart (re-triggers setup wizard)
 ```
@@ -259,9 +109,30 @@ Use `run.sh` to manage the bot process. It handles PID tracking, kills stale ins
 
 ## Architecture
 
-- **Multi-tenant**: One bot instance, unlimited groups. Each group has its own rooms, tenants, schedules, and settings.
-- **Stack**: Python 3.11+ / python-telegram-bot / SQLite / OpenAI Vision
-- **Data**: All stored locally in SQLite. No cloud dependency beyond Telegram and OpenAI APIs.
+- **Multi-tenant**: One bot, unlimited groups. Each group has its own admins, reminders, and settings.
+- **Stack**: Python 3.11+ / python-telegram-bot / SQLite / structlog
+- **Pattern**: Repository + Service layers, fully async
+- **Data**: SQLite for runtime, optional Google Sheets for reminder config.
+
+```
+bot/
+  handlers/     Setup wizard, settings, test commands
+  jobs/         ReminderJob — checks and fires due reminders
+  repositories/ AdminRepository, GroupRepository, ReminderRepository
+  services/     GroupService, SheetsClient, SheetsSyncService, sheet_parser
+config/         Pydantic settings from .env
+database/       Schema migrations (auto-applied on startup)
+utils/          Date parsing, schedule calculation, logging
+```
+
+---
+
+## Development
+
+```bash
+ruff check .          # Lint
+pytest tests/ -v      # Run tests
+```
 
 ---
 
