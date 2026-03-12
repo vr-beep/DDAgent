@@ -1,6 +1,5 @@
 """Main entry point for Dobry Dom Telegram bot."""
 
-import asyncio
 import os
 import sys
 from pathlib import Path
@@ -9,11 +8,12 @@ from telegram.ext import Application
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from bot.handlers import SettingsHandler, SetupHandler, TestHandler
+from bot.handlers import SettingsHandler, SetupHandler, SyncHandler, TestHandler
 from bot.handlers.dm_fallback import get_dm_fallback_handler
 from bot.jobs.reminder_job import ReminderJob
 from bot.repositories import AdminRepository, GroupRepository, ReminderRepository
 from bot.services import GroupService
+from bot.services.sheets_client import SheetsClient
 from config.settings import get_settings, load_settings
 from database.db import close_db, init_db
 from database.migrate import run_migrations
@@ -33,8 +33,8 @@ def remove_pid():
     PID_FILE.unlink(missing_ok=True)
 
 
-async def setup_bot() -> Application:
-    """Set up and configure the bot application."""
+async def post_init(app: Application) -> None:
+    """Called by run_polling after the event loop is running."""
     settings = get_settings()
 
     db = await init_db(settings.database_path)
@@ -48,8 +48,10 @@ async def setup_bot() -> Application:
     # Services
     group_service = GroupService(group_repo=group_repo)
 
-    # Build application
-    app = Application.builder().token(settings.telegram_bot_token).build()
+    # Google Sheets client (optional)
+    sheets_client = None
+    if settings.google_service_account_file and settings.google_service_account_file.exists():
+        sheets_client = SheetsClient(settings.google_service_account_file)
 
     # Handlers
     setup_handler = SetupHandler(
@@ -81,6 +83,15 @@ async def setup_bot() -> Application:
     for handler in test_handler.get_handlers():
         app.add_handler(handler)
 
+    sync_handler = SyncHandler(
+        admin_repo=admin_repo,
+        group_repo=group_repo,
+        reminder_repo=reminder_repo,
+        sheets_client=sheets_client,
+    )
+    for handler in sync_handler.get_handlers():
+        app.add_handler(handler)
+
     app.add_handler(get_dm_fallback_handler())
 
     # Job scheduling
@@ -104,11 +115,9 @@ async def setup_bot() -> Application:
         active_groups=len(active_groups),
     )
 
-    return app
 
-
-async def shutdown(app: Application) -> None:
-    """Clean up on shutdown."""
+async def post_shutdown(app: Application) -> None:
+    """Called by run_polling during shutdown."""
     logger.info("shutting_down")
     await close_db()
 
@@ -127,10 +136,14 @@ def main() -> None:
     write_pid()
     logger.info("pid_written", pid=os.getpid(), path=str(PID_FILE))
 
-    app = None
-    loop = asyncio.new_event_loop()
     try:
-        app = loop.run_until_complete(setup_bot())
+        app = (
+            Application.builder()
+            .token(settings.telegram_bot_token)
+            .post_init(post_init)
+            .post_shutdown(post_shutdown)
+            .build()
+        )
         app.run_polling(drop_pending_updates=True)
     except KeyboardInterrupt:
         logger.info("interrupted")
@@ -138,9 +151,6 @@ def main() -> None:
         logger.error("startup_failed", error=str(e))
         raise
     finally:
-        if app:
-            loop.run_until_complete(shutdown(app))
-        loop.close()
         remove_pid()
 
 
