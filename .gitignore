@@ -62,3 +62,4 @@ data/bot.pid
 
 # Scripts
 check.sh
+credentials/

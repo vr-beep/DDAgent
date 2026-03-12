@@ -30,7 +30,7 @@ class _States(IntEnum):
     CHOOSING = auto()
     WAITING_NEW_DATE = auto()
     WAITING_ADMIN_INPUT = auto()
-    WAITING_SHEET_CONFIRM = auto()
+    WAITING_SHEET_URL = auto()
 
 
 class SettingsHandler:
@@ -71,6 +71,12 @@ class SettingsHandler:
                     MessageHandler(
                         filters.FORWARDED & filters.ChatType.PRIVATE,
                         self._handle_admin_forward,
+                    ),
+                ],
+                _States.WAITING_SHEET_URL: [
+                    MessageHandler(
+                        filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE,
+                        self._handle_sheet_url_input,
                     ),
                 ],
             },
@@ -258,7 +264,7 @@ class SettingsHandler:
     async def _handle_sheet_create(
         self, query, context: ContextTypes.DEFAULT_TYPE
     ) -> int:
-        """Create a new Google Sheet and link it to the group."""
+        """Ask the user to paste a Google Sheets URL."""
         if not self.sheets_client:
             await query.edit_message_text(
                 "Google Sheets не настроен. Проверьте GOOGLE_SERVICE_ACCOUNT_FILE в .env."
@@ -266,29 +272,72 @@ class SettingsHandler:
             self._clear_user_data(context)
             return ConversationHandler.END
 
+        sa_email = self.sheets_client.get_service_account_email()
+        template_url = (
+            "https://docs.google.com/spreadsheets/d/"
+            "1LoPdTgx3Ka2qieEdiAADXnfuncZRMhEufrUBz2XgM6E/edit?usp=sharing"
+        )
+
+        await query.edit_message_text(
+            "Чтобы подключить таблицу:\n\n"
+            f"1. Откройте шаблон:\n{template_url}\n\n"
+            "2. Файл → Создать копию\n\n"
+            "3. В копии откройте доступ для:\n"
+            f"   {sa_email}\n"
+            "   (роль: Редактор)\n\n"
+            "4. Скопируйте ссылку на вашу копию и отправьте сюда."
+        )
+        return _States.WAITING_SHEET_URL
+
+    async def _handle_sheet_url_input(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> int:
+        """Handle pasted Google Sheets URL."""
+        url = update.message.text.strip()
+
+        if "docs.google.com/spreadsheets" not in url:
+            await update.message.reply_text(
+                "Это не похоже на ссылку Google-таблицы.\n"
+                "Пример: https://docs.google.com/spreadsheets/d/..."
+            )
+            return _States.WAITING_SHEET_URL
+
         group_id = context.user_data["settings_group_id"]
 
-        await query.edit_message_text("Создаю таблицу... ⏳")
+        await update.message.reply_text("Проверяю доступ... ⏳")
 
         try:
-            reminders = await self.reminder_repo.get_all_active(group_id)
-            seed_rows = SheetsClient.build_seed_rows(reminders)
-
-            group = await self.group_repo.get_by_id(group_id)
-            title = f"DDAgent — {group.get('name', 'Group')}"
-            sheet_url = await asyncio.to_thread(self.sheets_client.create_sheet, title, seed_rows)
-            await asyncio.to_thread(self.sheets_client.share_with_anyone, sheet_url)
-
-            await self.group_repo.update_sheet_url(group_id, sheet_url)
-
-            await query.edit_message_text(
-                f"Таблица создана и подключена:\n{sheet_url}\n\n"
-                f"Используйте /sync для синхронизации изменений."
-            )
-            logger.info("sheet_created", group_id=group_id, url=sheet_url)
+            worksheet = await asyncio.to_thread(self.sheets_client.open_by_url, url)
+            all_values = await asyncio.to_thread(worksheet.get_all_values)
         except Exception as e:
-            logger.error("sheet_create_failed", group_id=group_id, error=str(e))
-            await query.edit_message_text(f"Ошибка создания таблицы: {e}")
+            logger.error("sheet_access_failed", group_id=group_id, url=url, error=str(e))
+            sa_email = self.sheets_client.get_service_account_email()
+            await update.message.reply_text(
+                f"Не удалось открыть таблицу: {e}\n\n"
+                f"Убедитесь, что доступ открыт для:\n{sa_email}"
+            )
+            return _States.WAITING_SHEET_URL
+
+        # Seed existing reminders into empty sheet
+        content_rows = all_values[1:] if len(all_values) > 1 else []
+        non_empty = [r for r in content_rows if any(cell.strip() for cell in r)]
+        if not non_empty:
+            reminders = await self.reminder_repo.get_all_active(group_id)
+            if reminders:
+                seed_rows = SheetsClient.build_seed_rows(reminders)
+                start_row = 2
+                end_row = start_row + len(seed_rows) - 1
+                cell_range = f"A{start_row}:F{end_row}"
+                await asyncio.to_thread(worksheet.update, seed_rows, cell_range)
+                logger.info("sheet_seeded", group_id=group_id, rows=len(seed_rows))
+
+        await self.group_repo.update_sheet_url(group_id, url)
+
+        await update.message.reply_text(
+            "Таблица подключена!\n\n"
+            "Используйте /sync для синхронизации."
+        )
+        logger.info("sheet_linked", group_id=group_id, url=url)
 
         self._clear_user_data(context)
         return ConversationHandler.END

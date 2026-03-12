@@ -79,6 +79,7 @@ class SheetsSyncService:
             result.synced += 1
 
         await self.reminder_repo.soft_delete_missing(group_id, synced_ids)
+        await self.reminder_repo.deactivate_system_reminders(group_id)
         await self.group_repo.update_sheet_hash(group_id, content_hash)
 
         return result

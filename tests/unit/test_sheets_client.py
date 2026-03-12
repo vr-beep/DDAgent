@@ -1,6 +1,4 @@
 """Tests for SheetsClient.build_seed_rows (static, no API)."""
-import pytest
-
 from bot.services.sheets_client import SheetsClient
 
 
@@ -9,6 +7,7 @@ class TestBuildSeedRowsBiweekly:
         reminders = [{
             "id": 1,
             "name": "Cleaning",
+            "text": "Сегодня уборка!",
             "schedule_type": "biweekly",
             "schedule_day": 2,  # Wednesday
             "schedule_time": "09:00",
@@ -18,15 +17,13 @@ class TestBuildSeedRowsBiweekly:
         rows = SheetsClient.build_seed_rows(reminders)
         assert len(rows) == 1
         row = rows[0]
-        # ID, Message, Freq, Interval, Day, Start, Time, Active
-        assert row[0] == 1        # ID
-        assert row[1] == "Cleaning"  # Message
-        assert row[2] == "weeks"  # Freq
-        assert row[3] == 2       # Interval
-        assert row[4] == "Wed"   # Day = weekday name from schedule_day
-        assert row[5] == "2026-03-01"  # Start
-        assert row[6] == "09:00"  # Time
-        assert row[7] == "TRUE"   # Active
+        # Тип, Сообщение, День, Дата, Время, Активно
+        assert row[0] == "Раз в 2 недели"
+        assert row[1] == "Сегодня уборка!"
+        assert row[2] == "Wed"
+        assert row[3] == "2026-03-01"
+        assert row[4] == "09:00"
+        assert row[5] == "TRUE"
 
 
 class TestBuildSeedRowsMonthly:
@@ -42,10 +39,9 @@ class TestBuildSeedRowsMonthly:
         }]
         rows = SheetsClient.build_seed_rows(reminders)
         row = rows[0]
-        assert row[0] == 2
-        assert row[2] == "monthly"
-        assert row[3] == ""       # Interval empty for monthly
-        assert row[4] == 15       # Day = schedule_day number
+        assert row[0] == "Ежемесячно"
+        assert row[2] == "15"
+        assert row[3] == ""
 
 
 class TestBuildSeedRowsWeekly:
@@ -61,11 +57,10 @@ class TestBuildSeedRowsWeekly:
         }]
         rows = SheetsClient.build_seed_rows(reminders)
         row = rows[0]
-        assert row[0] == 3
-        assert row[2] == "weekly"
+        assert row[0] == "Еженедельно"
+        assert row[2] == "Mon"
         assert row[3] == ""
-        assert row[4] == "Mon"
-        assert row[7] == "TRUE"
+        assert row[5] == "TRUE"
 
 
 class TestBuildSeedRowsDate:
@@ -81,10 +76,10 @@ class TestBuildSeedRowsDate:
         }]
         rows = SheetsClient.build_seed_rows(reminders)
         row = rows[0]
-        assert row[0] == 4
-        assert row[2] == "date"
-        assert row[4] == "2026-06-01"  # Day = target_date/reference_date
-        assert row[7] == "FALSE"
+        assert row[0] == "Разово"
+        assert row[2] == ""
+        assert row[3] == "2026-06-01"
+        assert row[5] == "FALSE"
 
 
 class TestBuildSeedRowsDaily:
@@ -100,6 +95,6 @@ class TestBuildSeedRowsDaily:
         }]
         rows = SheetsClient.build_seed_rows(reminders)
         row = rows[0]
-        assert row[2] == "daily"
+        assert row[0] == "Ежедневно"
+        assert row[2] == ""
         assert row[3] == ""
-        assert row[4] == ""

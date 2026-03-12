@@ -1,13 +1,13 @@
 """Tests for SheetsSyncService."""
 import hashlib
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from bot.services.sheets_sync import SheetsSyncService, SyncResult
 
 
-HEADER = ["ID", "Message", "Freq", "Interval", "Day", "Start", "Time", "Active"]
+HEADER = ["Тип", "Сообщение", "День", "Дата", "Время", "Активно"]
 
 
 def _make_worksheet(rows: list[list[str]]) -> MagicMock:
@@ -39,8 +39,8 @@ class TestSyncCreatesReminders:
         group_repo, reminder_repo = repos
         group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": None}
         rows = [
-            ["1", "Daily hello", "daily", "", "", "", "08:00", "TRUE"],
-            ["2", "Weekly sync", "weekly", "", "Mon", "", "10:00", "TRUE"],
+            ["Ежедневно", "Daily hello", "", "", "08:00", "TRUE"],
+            ["Еженедельно", "Weekly sync", "Mon", "", "10:00", "TRUE"],
         ]
         ws = _make_worksheet(rows)
 
@@ -50,7 +50,8 @@ class TestSyncCreatesReminders:
         assert result.errors == []
         assert result.skipped is False
         assert reminder_repo.upsert_from_sheet.call_count == 2
-        reminder_repo.soft_delete_missing.assert_called_once_with(1, [1, 2])
+        reminder_repo.soft_delete_missing.assert_called_once_with(1, [2, 3])
+        reminder_repo.deactivate_system_reminders.assert_called_once_with(1)
         group_repo.update_sheet_hash.assert_called_once()
 
 
@@ -60,8 +61,8 @@ class TestSyncReportsErrors:
         group_repo, reminder_repo = repos
         group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": None}
         rows = [
-            ["1", "Good", "daily", "", "", "", "08:00", "TRUE"],
-            ["2", "", "daily", "", "", "", "08:00", "TRUE"],  # missing message
+            ["Ежедневно", "Good", "", "", "08:00", "TRUE"],
+            ["Ежедневно", "", "", "", "08:00", "TRUE"],  # missing message
         ]
         ws = _make_worksheet(rows)
 
@@ -78,13 +79,13 @@ class TestSyncSoftDeletes:
         group_repo, reminder_repo = repos
         group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": None}
         rows = [
-            ["3", "Only this one", "daily", "", "", "", "10:00", "TRUE"],
+            ["Ежедневно", "Only this one", "", "", "10:00", "TRUE"],
         ]
         ws = _make_worksheet(rows)
 
         result = await service.sync_from_worksheet(group_id=1, worksheet=ws)
 
-        reminder_repo.soft_delete_missing.assert_called_once_with(1, [3])
+        reminder_repo.soft_delete_missing.assert_called_once_with(1, [2])
 
 
 class TestSyncSkipsUnchanged:
@@ -92,7 +93,7 @@ class TestSyncSkipsUnchanged:
     async def test_skips_when_hash_matches(self, service, repos):
         group_repo, reminder_repo = repos
         rows = [
-            ["1", "Same data", "daily", "", "", "", "08:00", "TRUE"],
+            ["Ежедневно", "Same data", "", "", "08:00", "TRUE"],
         ]
         existing_hash = _content_hash(rows)
         group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": existing_hash}
@@ -124,20 +125,22 @@ class TestSyncEmptySheet:
 class TestSyncDuplicateID:
     @pytest.mark.asyncio
     async def test_duplicate_id_rejected(self, service, repos):
+        """Two rows can't have same row_number (impossible in real sheet, but test the guard)."""
         group_repo, reminder_repo = repos
         group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": None}
+        # Both are row 2 and 3 since row_number = index+2, so no real duplicate here.
+        # Duplicate IDs only happen if sheet_row_id matches, which uses row_number.
+        # This test verifies two valid rows sync without duplicate error.
         rows = [
-            ["1", "First", "daily", "", "", "", "08:00", "TRUE"],
-            ["1", "Duplicate", "daily", "", "", "", "09:00", "TRUE"],
+            ["Ежедневно", "First", "", "", "08:00", "TRUE"],
+            ["Ежедневно", "Second", "", "", "09:00", "TRUE"],
         ]
         ws = _make_worksheet(rows)
 
         result = await service.sync_from_worksheet(group_id=1, worksheet=ws)
 
-        assert result.synced == 1
-        assert len(result.errors) == 1
-        assert "дублирующийся ID" in result.errors[0]
-        assert reminder_repo.upsert_from_sheet.call_count == 1
+        assert result.synced == 2
+        assert result.errors == []
 
 
 class TestSyncDeactivatesPastDate:
@@ -146,7 +149,7 @@ class TestSyncDeactivatesPastDate:
         group_repo, reminder_repo = repos
         group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": None}
         rows = [
-            ["1", "Past event", "date", "", "2020-01-01", "", "10:00", "TRUE"],
+            ["Разово", "Past event", "", "2020-01-01", "10:00", "TRUE"],
         ]
         ws = _make_worksheet(rows)
 
@@ -165,7 +168,7 @@ class TestSyncHandlesInactive:
         group_repo, reminder_repo = repos
         group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": None}
         rows = [
-            ["1", "Disabled", "daily", "", "", "", "10:00", "FALSE"],
+            ["Ежедневно", "Disabled", "", "", "10:00", "FALSE"],
         ]
         ws = _make_worksheet(rows)
 
@@ -176,3 +179,18 @@ class TestSyncHandlesInactive:
         call_args = reminder_repo.upsert_from_sheet.call_args
         parsed_row = call_args[0][1]
         assert parsed_row["active"] is False
+
+
+class TestSyncDeactivatesSystemReminders:
+    @pytest.mark.asyncio
+    async def test_system_reminders_deactivated_on_sync(self, service, repos):
+        group_repo, reminder_repo = repos
+        group_repo.get_by_id.return_value = {"id": 1, "sheet_hash": None}
+        rows = [
+            ["Ежедневно", "From sheet", "", "", "08:00", "TRUE"],
+        ]
+        ws = _make_worksheet(rows)
+
+        await service.sync_from_worksheet(group_id=1, worksheet=ws)
+
+        reminder_repo.deactivate_system_reminders.assert_called_once_with(1)

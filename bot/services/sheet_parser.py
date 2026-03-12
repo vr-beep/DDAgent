@@ -1,18 +1,23 @@
 """Parse raw Google Sheets rows into reminder dicts for upsert_from_sheet."""
 
-from typing import Any, Optional
+from typing import Any
 
-# Sheet columns: ID, Message, Freq, Interval, Day, Start, Time, Active
-COL_ID = 0
+# Sheet columns: Тип, Сообщение, День, Дата, Время, Активно
+COL_TYPE = 0
 COL_MESSAGE = 1
-COL_FREQ = 2
-COL_INTERVAL = 3
-COL_DAY = 4
-COL_START = 5
-COL_TIME = 6
-COL_ACTIVE = 7
+COL_DAY = 2
+COL_DATE = 3
+COL_TIME = 4
+COL_ACTIVE = 5
 
-VALID_FREQS = {"daily", "weekly", "monthly", "weeks", "months", "date"}
+# Mapping from Russian type names to internal schedule types
+TYPE_MAP = {
+    "ежедневно": "daily",
+    "еженедельно": "weekly",
+    "раз в 2 недели": "biweekly",
+    "ежемесячно": "monthly",
+    "разово": "date",
+}
 
 DAY_NAMES = {
     "Mon": 0, "Tue": 1, "Wed": 2, "Thu": 3,
@@ -24,14 +29,14 @@ class SheetParseError(Exception):
     """Raised when a sheet row cannot be parsed."""
 
 
-def _cell(row: list[str], index: int) -> str:
+def _cell(row: list, index: int) -> str:
     """Get a cell value, returning empty string if out of bounds."""
     if index < len(row):
         return row[index].strip()
     return ""
 
 
-def parse_sheet_row(row: list[str], row_number: int) -> dict[str, Any]:
+def parse_sheet_row(row: list, row_number: int) -> dict:
     """Parse a raw sheet row into a dict suitable for ReminderRepository.upsert_from_sheet.
 
     Args:
@@ -45,34 +50,34 @@ def parse_sheet_row(row: list[str], row_number: int) -> dict[str, Any]:
     Raises:
         SheetParseError: If the row is invalid.
     """
-    raw_id = _cell(row, COL_ID)
-    if not raw_id:
-        raise SheetParseError(f"Строка {row_number}: отсутствует ID")
+    type_str = _cell(row, COL_TYPE).lower()
+    if not type_str:
+        raise SheetParseError(f"Строка {row_number}: отсутствует тип")
 
-    try:
-        sheet_row_id = int(raw_id)
-    except ValueError:
-        raise SheetParseError(f"Строка {row_number}: ID должен быть числом, получено '{raw_id}'")
+    if type_str not in TYPE_MAP:
+        valid = ", ".join(TYPE_MAP.keys())
+        raise SheetParseError(
+            f"Строка {row_number}: неизвестный тип '{type_str}'. "
+            f"Допустимые: {valid}"
+        )
 
     message = _cell(row, COL_MESSAGE)
     if not message:
         raise SheetParseError(f"Строка {row_number}: отсутствует сообщение")
 
-    freq = _cell(row, COL_FREQ).lower()
-    if freq not in VALID_FREQS:
-        raise SheetParseError(f"Строка {row_number}: неизвестная частота '{freq}'")
-
-    interval = _cell(row, COL_INTERVAL)
     day = _cell(row, COL_DAY)
-    start = _cell(row, COL_START)
+    date_val = _cell(row, COL_DATE)
     time_val = _cell(row, COL_TIME) or "10:00"
     active_str = _cell(row, COL_ACTIVE).upper()
 
+    schedule_type = TYPE_MAP[type_str]
+
+    # Use row number as sheet_row_id (no ID column)
     result: dict[str, Any] = {
-        "sheet_row_id": sheet_row_id,
+        "sheet_row_id": row_number,
         "name": message,
         "text": message,
-        "schedule_type": None,
+        "schedule_type": schedule_type,
         "schedule_day": None,
         "schedule_time": time_val,
         "reference_date": None,
@@ -81,43 +86,44 @@ def parse_sheet_row(row: list[str], row_number: int) -> dict[str, Any]:
     if active_str in ("FALSE", "NO", "НЕТ", "0"):
         result["active"] = False
 
-    if freq == "daily":
-        result["schedule_type"] = "daily"
+    if schedule_type == "daily":
+        pass
 
-    elif freq == "weekly":
+    elif schedule_type == "weekly":
         if day not in DAY_NAMES:
             raise SheetParseError(
-                f"Строка {row_number}: неизвестный день недели '{day}'"
+                f"Строка {row_number}: для еженедельного нужен день недели "
+                f"(Mon-Sun), получено '{day}'"
             )
-        result["schedule_type"] = "weekly"
         result["schedule_day"] = DAY_NAMES[day]
 
-    elif freq == "monthly":
+    elif schedule_type == "biweekly":
+        if day not in DAY_NAMES:
+            raise SheetParseError(
+                f"Строка {row_number}: для раз в 2 недели нужен день недели "
+                f"(Mon-Sun), получено '{day}'"
+            )
+        result["schedule_day"] = DAY_NAMES[day]
+
+    elif schedule_type == "monthly":
         try:
             result["schedule_day"] = int(day)
         except (ValueError, TypeError):
             raise SheetParseError(
-                f"Строка {row_number}: день месяца должен быть числом, получено '{day}'"
+                f"Строка {row_number}: для ежемесячного нужно число (1-31), "
+                f"получено '{day}'"
             )
-        result["schedule_type"] = "monthly"
 
-    elif freq == "weeks":
-        interval_val = int(interval) if interval else 2
-        if interval_val == 2:
-            result["schedule_type"] = "biweekly"
-        else:
-            result["schedule_type"] = "weekly"
-            result["interval_val"] = interval_val
-        result["reference_date"] = start or None
+    elif schedule_type == "date":
+        if not date_val:
+            raise SheetParseError(
+                f"Строка {row_number}: для разового нужна дата (YYYY-MM-DD)"
+            )
 
-    elif freq == "months":
-        interval_val = int(interval) if interval else 1
-        result["schedule_type"] = "monthly"
-        result["interval_val"] = interval_val
-        result["reference_date"] = start or None
-
-    elif freq == "date":
-        result["schedule_type"] = "date"
-        result["reference_date"] = day or None
+    # Дата column → reference_date for all types
+    # For "Разово": обязательная дата события
+    # For repeating: опциональная дата старта
+    if date_val:
+        result["reference_date"] = date_val
 
     return result

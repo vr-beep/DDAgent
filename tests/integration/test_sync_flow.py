@@ -8,7 +8,7 @@ from bot.repositories.group_repository import GroupRepository
 from bot.repositories.reminder_repository import ReminderRepository
 from bot.services.sheets_sync import SheetsSyncService
 
-HEADER = ["ID", "Message", "Freq", "Interval", "Day", "Start", "Time", "Active"]
+HEADER = ["Тип", "Сообщение", "День", "Дата", "Время", "Активно"]
 
 
 @pytest_asyncio.fixture
@@ -39,9 +39,9 @@ async def test_full_sync_adds_custom_reminders(setup):
     # Sheet has 3 custom reminders
     ws = _mock_ws([
         HEADER,
-        ["1", "Уборка", "weeks", "2", "", "2026-03-10", "09:00", "TRUE"],
-        ["2", "Аренда", "monthly", "", "2", "", "10:00", "TRUE"],
-        ["3", "Фильтр", "months", "3", "", "2026-03-01", "09:00", "TRUE"],
+        ["Раз в 2 недели", "Уборка", "Tue", "", "09:00", "TRUE"],
+        ["Ежемесячно", "Аренда", "2", "", "10:00", "TRUE"],
+        ["Ежедневно", "Фильтр", "", "", "09:00", "TRUE"],
     ])
 
     result = await sync.sync_from_worksheet(gid, ws)
@@ -61,8 +61,8 @@ async def test_sync_then_remove_row(setup):
     # First sync: 2 custom reminders
     ws1 = _mock_ws([
         HEADER,
-        ["1", "A", "daily", "", "", "", "09:00", "TRUE"],
-        ["2", "B", "daily", "", "", "", "09:00", "TRUE"],
+        ["Ежедневно", "A", "", "", "09:00", "TRUE"],
+        ["Ежедневно", "B", "", "", "09:00", "TRUE"],
     ])
     result1 = await sync.sync_from_worksheet(gid, ws1)
     assert result1.synced == 2
@@ -70,16 +70,16 @@ async def test_sync_then_remove_row(setup):
     # Second sync: remove row 2
     ws2 = _mock_ws([
         HEADER,
-        ["1", "A", "daily", "", "", "", "09:00", "TRUE"],
+        ["Ежедневно", "A", "", "", "09:00", "TRUE"],
     ])
     result2 = await sync.sync_from_worksheet(gid, ws2)
     assert result2.synced == 1
 
-    # Only row 1 should be active among sheet reminders
+    # Only row 2 (first data row) should be active among sheet reminders
     after = await reminder_repo.get_all_active(gid)
     sheet_active = [r for r in after if r.get("sheet_row_id")]
     assert len(sheet_active) == 1
-    assert sheet_active[0]["sheet_row_id"] == 1
+    assert sheet_active[0]["sheet_row_id"] == 2
 
 
 @pytest.mark.asyncio
@@ -88,9 +88,9 @@ async def test_sync_with_errors_still_syncs_valid(setup):
 
     ws = _mock_ws([
         HEADER,
-        ["1", "Good", "daily", "", "", "", "09:00", "TRUE"],
-        ["2", "", "daily", "", "", "", "09:00", "TRUE"],  # missing message
-        ["3", "Also good", "weekly", "", "Mon", "", "10:00", "TRUE"],
+        ["Ежедневно", "Good", "", "", "09:00", "TRUE"],
+        ["Ежедневно", "", "", "", "09:00", "TRUE"],  # missing message
+        ["Еженедельно", "Also good", "Mon", "", "10:00", "TRUE"],
     ])
 
     result = await sync.sync_from_worksheet(gid, ws)

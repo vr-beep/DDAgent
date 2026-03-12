@@ -164,6 +164,14 @@ class ReminderRepository(BaseRepository):
         )
         return cursor.rowcount
 
+    async def deactivate_system_reminders(self, group_id: int) -> int:
+        """Deactivate system reminders (no sheet_row_id) when sheet is the source of truth."""
+        cursor = await self.db.execute(
+            "UPDATE reminders SET active = 0 WHERE group_id = ? AND sheet_row_id IS NULL AND active = 1",
+            (group_id,),
+        )
+        return cursor.rowcount
+
     async def update_last_fired_at(self, reminder_id: int, fired_at: str) -> int:
         """Update the last_fired_at timestamp for a reminder."""
         return await self._update("reminders", "id", reminder_id, {"last_fired_at": fired_at})
